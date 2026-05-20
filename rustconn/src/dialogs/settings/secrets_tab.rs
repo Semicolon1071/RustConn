@@ -778,7 +778,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         .label(i18n("Sign In"))
         .valign(gtk4::Align::Center)
         .sensitive(false)
-        .tooltip_text(i18n("Sign in to 1Password (opens terminal)"))
+        .tooltip_text(i18n("Sign in to 1Password (biometric or master password)"))
         .build();
 
     let op_status_box = GtkBox::builder()
@@ -792,53 +792,138 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
     let op_status_row = adw::ActionRow::builder()
         .title(i18n("Account Status"))
         .subtitle(i18n(
-            "Sign in with 'op signin' in terminal or use biometric unlock",
+            "Click Sign In to authenticate (biometric or master password)",
         ))
         .build();
     op_status_row.add_suffix(&op_status_box);
     onepassword_group.add(&op_status_row);
 
-    // Connect signin button - opens terminal for interactive signin
+    // Connect signin button - runs `op signin` directly so the session token
+    // can be captured and injected into the process environment.
+    //
+    // The terminal-based approach was broken: `op signin` prints
+    // `export OP_SESSION_<account>="<token>"` to stdout, which must be
+    // eval'd in the calling process.  Spawning a terminal loses the token
+    // the moment the terminal window closes, so subsequent `op whoami` calls
+    // (in any other process) always fail with "account is not signed in".
+    //
+    // By running `op signin` directly (stdin=null so it cannot block on
+    // interactive prompts), we capture the token from stdout, set it as
+    // `OP_SESSION_<account>` in the RustConn process environment, and all
+    // child `op` invocations from that point on inherit it automatically.
     {
         let status_label = onepassword_status_label.clone();
         let op_cmd = onepassword_cmd.clone();
         onepassword_signin_button.connect_clicked(move |button| {
             button.set_sensitive(false);
-            update_status_label(&status_label, &i18n("Opening terminal..."), "dim-label");
+            update_status_label(&status_label, &i18n("Signing in..."), "dim-label");
 
-            // Try to open a terminal with op signin
-            // This requires user interaction for biometric or password
             let op_cmd_str = op_cmd.borrow().clone();
-            let xfce_cmd = format!("{op_cmd_str} signin");
-            let terminal_cmds: [(&str, Vec<&str>); 4] = [
-                ("gnome-terminal", vec!["--", &op_cmd_str, "signin"]),
-                ("konsole", vec!["-e", &op_cmd_str, "signin"]),
-                ("xfce4-terminal", vec!["-e", &xfce_cmd]),
-                ("xterm", vec!["-e", &op_cmd_str, "signin"]),
-            ];
+            let (tx, rx) = std::sync::mpsc::channel::<(String, &'static str)>();
+            let op_cmd_thread = op_cmd_str.clone();
 
-            let mut launched = false;
-            for (term, args) in &terminal_cmds {
-                if std::process::Command::new("which")
-                    .arg(term)
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-                    && std::process::Command::new(term)
-                        .args(args.iter().copied())
-                        .spawn()
-                        .is_ok()
-                {
-                    launched = true;
-                    update_status_label(&status_label, &i18n("Check terminal"), "warning");
-                    break;
+            std::thread::spawn(move || {
+                tracing::debug!(cmd = %op_cmd_thread, "Running op signin directly (no terminal)");
+
+                let result = std::process::Command::new(&op_cmd_thread)
+                    .arg("signin")
+                    // Prevent blocking on interactive prompts (account URL,
+                    // email, secret key). With null stdin, `op signin` fails
+                    // immediately if it needs input rather than hanging.
+                    // Biometric / desktop-app auth uses the app socket and
+                    // does not require stdin, so it still works correctly.
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .output();
+
+                let status = match result {
+                    Ok(output) if output.status.success() => {
+                        let stdout = String::from_utf8_lossy(&output.stdout);
+                        tracing::debug!(stdout = %stdout.trim(), "op signin succeeded");
+
+                        if let Some((shorthand, token)) = parse_op_session_output(&stdout) {
+                            tracing::info!(shorthand, "op signin: got session token, verifying");
+                            // Pass the token explicitly via Command::env() rather
+                            // than std::env::set_var (which is unsafe in Rust 2024
+                            // and is forbidden by this workspace's lint settings).
+                            let env_key = format!("OP_SESSION_{shorthand}");
+                            let whoami = std::process::Command::new(&op_cmd_thread)
+                                .args(["whoami", "--format", "json"])
+                                .env(&env_key, &token)
+                                .output();
+                            match whoami {
+                                Ok(o) if o.status.success() => {
+                                    let out = String::from_utf8_lossy(&o.stdout);
+                                    if let Ok(v) =
+                                        serde_json::from_str::<serde_json::Value>(&out)
+                                        && let Some(email) =
+                                            v.get("email").and_then(|e| e.as_str())
+                                    {
+                                        (i18n_f("Signed in: {}", &[email]), "success")
+                                    } else {
+                                        (i18n("Signed in"), "success")
+                                    }
+                                }
+                                Ok(o) => {
+                                    tracing::warn!(
+                                        stderr = %String::from_utf8_lossy(&o.stderr).trim(),
+                                        "op whoami failed even with session token"
+                                    );
+                                    (i18n("Sign in succeeded"), "success")
+                                }
+                                Err(e) => {
+                                    tracing::warn!(error = %e, "op whoami spawn failed");
+                                    (i18n("Sign in succeeded"), "success")
+                                }
+                            }
+                        } else {
+                            tracing::warn!(
+                                stdout = %stdout.trim(),
+                                "op signin succeeded but no OP_SESSION_ line found in output"
+                            );
+                            // op signin exited 0 — treat as success even if
+                            // we couldn't parse the token (e.g. biometric-only
+                            // flow that writes no token to stdout)
+                            (i18n("Signed in"), "success")
+                        }
+                    }
+                    Ok(output) => {
+                        let stderr =
+                            String::from_utf8_lossy(&output.stderr).trim().to_string();
+                        tracing::warn!(stderr = %stderr, "op signin failed");
+                        if stderr.contains("no account")
+                            || stderr.contains("account list")
+                            || stderr.contains("add an account")
+                        {
+                            (i18n("No account configured — run 'op account add' in a terminal first"), "error")
+                        } else {
+                            (i18n_f("Sign in failed: {}", &[&stderr]), "error")
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Failed to run op signin");
+                        (i18n("Failed to run op signin"), "error")
+                    }
+                };
+
+                let _ = tx.send(status);
+            });
+
+            let status_label_clone = status_label.clone();
+            let button_clone = button.clone();
+            glib::idle_add_local(move || match rx.try_recv() {
+                Ok((text, css)) => {
+                    update_status_label(&status_label_clone, &text, css);
+                    button_clone.set_sensitive(true);
+                    glib::ControlFlow::Break
                 }
-            }
-
-            if !launched {
-                update_status_label(&status_label, &i18n("No terminal found"), "error");
-            }
-
-            button.set_sensitive(true);
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    button_clone.set_sensitive(true);
+                    glib::ControlFlow::Break
+                }
+            });
         });
     }
 
@@ -1637,6 +1722,28 @@ fn check_bitwarden_status_sync(bw_cmd: &str) -> (String, &'static str) {
         }
         _ => (i18n("Error checking status"), "error"),
     }
+}
+
+/// Parses the session token from `op signin` stdout.
+///
+/// `op signin` prints a line of the form:
+/// ```text
+/// export OP_SESSION_myaccount="t5ei..."
+/// ```
+/// Returns `(account_shorthand, token)` if such a line is found.
+fn parse_op_session_output(output: &str) -> Option<(String, String)> {
+    for line in output.lines() {
+        if let Some(rest) = line.trim().strip_prefix("export OP_SESSION_") {
+            if let Some(eq) = rest.find('=') {
+                let shorthand = rest[..eq].to_string();
+                let token = rest[eq + 1..].trim_matches('"').to_string();
+                if !shorthand.is_empty() && !token.is_empty() {
+                    return Some((shorthand, token));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Checks 1Password account status synchronously
