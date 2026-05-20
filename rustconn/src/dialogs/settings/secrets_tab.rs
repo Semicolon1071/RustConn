@@ -321,29 +321,65 @@ pub struct SecretsPageWidgets {
     pub pass_status_label: Label,
 }
 
-/// Index in the storage `StringList` for [`CredentialStorage::None`].
-const STORAGE_NONE_INDEX: u32 = 0;
-/// Index in the storage `StringList` for [`CredentialStorage::EncryptedFile`].
-const STORAGE_ENCRYPTED_INDEX: u32 = 1;
-/// Index in the storage `StringList` for [`CredentialStorage::SystemKeyring`].
-const STORAGE_KEYRING_INDEX: u32 = 2;
-
-/// Maps a [`CredentialStorage`] to its `StringList` index.
-const fn storage_to_index(storage: CredentialStorage) -> u32 {
-    match storage {
-        CredentialStorage::None => STORAGE_NONE_INDEX,
-        CredentialStorage::EncryptedFile => STORAGE_ENCRYPTED_INDEX,
-        CredentialStorage::SystemKeyring => STORAGE_KEYRING_INDEX,
-    }
+/// Position of each backend inside the secret-backend `DropDown`'s
+/// `StringList` model. The order is part of the widget contract — every
+/// `selected_notify` handler and the dropdown model initializer in
+/// [`create_secrets_page`] must agree on this mapping. Adding a variant
+/// is a compile-time forcing function for every `match` that consumes a
+/// selection.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[repr(u32)]
+enum BackendIndex {
+    KeePassXc = 0,
+    LibSecret = 1,
+    Bitwarden = 2,
+    OnePassword = 3,
+    Passbolt = 4,
+    Pass = 5,
 }
 
-/// Maps a `StringList` index back to a [`CredentialStorage`]. Unknown indices
-/// fall back to [`CredentialStorage::None`].
-const fn index_to_storage(idx: u32) -> CredentialStorage {
-    match idx {
-        STORAGE_ENCRYPTED_INDEX => CredentialStorage::EncryptedFile,
-        STORAGE_KEYRING_INDEX => CredentialStorage::SystemKeyring,
-        _ => CredentialStorage::None,
+impl BackendIndex {
+    const fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    const fn from_u32(idx: u32) -> Option<Self> {
+        match idx {
+            0 => Some(Self::KeePassXc),
+            1 => Some(Self::LibSecret),
+            2 => Some(Self::Bitwarden),
+            3 => Some(Self::OnePassword),
+            4 => Some(Self::Passbolt),
+            5 => Some(Self::Pass),
+            _ => None,
+        }
+    }
+
+    /// Reduces the wider [`SecretBackendType`] (8 variants) onto the 6
+    /// dropdown positions. `KdbxFile` collapses to `KeePassXc` and
+    /// `MacOsKeychain` to `LibSecret` — these pairs are visually merged
+    /// in the GUI. The forward map is lossy by design; [`Self::to_settings`]
+    /// returns only canonical variants.
+    const fn from_settings(b: SecretBackendType) -> Self {
+        match b {
+            SecretBackendType::KeePassXc | SecretBackendType::KdbxFile => Self::KeePassXc,
+            SecretBackendType::LibSecret | SecretBackendType::MacOsKeychain => Self::LibSecret,
+            SecretBackendType::Bitwarden => Self::Bitwarden,
+            SecretBackendType::OnePassword => Self::OnePassword,
+            SecretBackendType::Passbolt => Self::Passbolt,
+            SecretBackendType::Pass => Self::Pass,
+        }
+    }
+
+    const fn to_settings(self) -> SecretBackendType {
+        match self {
+            Self::KeePassXc => SecretBackendType::KeePassXc,
+            Self::LibSecret => SecretBackendType::LibSecret,
+            Self::Bitwarden => SecretBackendType::Bitwarden,
+            Self::OnePassword => SecretBackendType::OnePassword,
+            Self::Passbolt => SecretBackendType::Passbolt,
+            Self::Pass => SecretBackendType::Pass,
+        }
     }
 }
 
@@ -369,18 +405,19 @@ fn make_storage_combo(
         .title(title)
         .subtitle(i18n("How to persist the credential between sessions"))
         .model(&model)
-        .selected(STORAGE_NONE_INDEX)
+        .selected(CredentialStorage::None.as_index())
         .build();
 
     // Track previous selection so we can revert if the user picks keyring
     // while secret-tool is unavailable.
-    let previous: Rc<RefCell<u32>> = Rc::new(RefCell::new(STORAGE_NONE_INDEX));
+    let previous: Rc<RefCell<CredentialStorage>> = Rc::new(RefCell::new(CredentialStorage::None));
     {
         let combo_clone = combo.clone();
         let previous_clone = previous.clone();
         combo.connect_selected_notify(move |c| {
-            let new_sel = c.selected();
-            if new_sel == STORAGE_KEYRING_INDEX
+            let new_sel =
+                CredentialStorage::from_index(c.selected()).unwrap_or(CredentialStorage::None);
+            if new_sel == CredentialStorage::SystemKeyring
                 && !*secret_tool_available.borrow().as_ref().unwrap_or(&false)
             {
                 let revert_to = *previous_clone.borrow();
@@ -393,7 +430,7 @@ fn make_storage_combo(
                 // Revert without re-triggering this handler infinitely:
                 // selected_notify will still fire but the guard above is a
                 // no-op for non-keyring indices.
-                combo_clone.set_selected(revert_to);
+                combo_clone.set_selected(revert_to.as_index());
                 return;
             }
             *previous_clone.borrow_mut() = new_sel;
@@ -405,14 +442,14 @@ fn make_storage_combo(
 
 /// Reads the current [`CredentialStorage`] choice from a storage combo.
 fn storage_combo_value(combo: &adw::ComboRow) -> CredentialStorage {
-    index_to_storage(combo.selected())
+    CredentialStorage::from_index(combo.selected()).unwrap_or(CredentialStorage::None)
 }
 
 /// Sets a storage combo to the given [`CredentialStorage`] without triggering
 /// validation of `secret-tool` availability — load-time positions should
 /// always succeed because they came from a previously-saved config.
 fn set_storage_combo_value(combo: &adw::ComboRow, storage: CredentialStorage) {
-    combo.set_selected(storage_to_index(storage));
+    combo.set_selected(storage.as_index());
 }
 
 /// Creates the secrets settings page using AdwPreferencesPage
@@ -1297,8 +1334,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         status_group_clone.set_visible(state);
     });
 
-    // Setup visibility for Bitwarden, 1Password, Passbolt, and Pass groups based on backend
-    // Indices: 0=KeePassXC, 1=libsecret, 2=Bitwarden, 3=1Password, 4=Passbolt, 5=Pass
+    // Setup visibility for Bitwarden, 1Password, Passbolt, and Pass groups based on backend.
     let bitwarden_group_clone = bitwarden_group.clone();
     let onepassword_group_clone = onepassword_group.clone();
     let passbolt_group_clone = passbolt_group.clone();
@@ -1316,19 +1352,13 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
     let pass_version_clone = pass_version.clone();
     let detection_complete_clone = detection_complete.clone();
     secret_backend_dropdown.connect_selected_notify(move |dropdown| {
-        let selected = dropdown.selected();
-        // Show Bitwarden group only when Bitwarden is selected (index 2)
-        bitwarden_group_clone.set_visible(selected == 2);
-        // Show 1Password group only when 1Password is selected (index 3)
-        onepassword_group_clone.set_visible(selected == 3);
-        // Show Passbolt group only when Passbolt is selected (index 4)
-        passbolt_group_clone.set_visible(selected == 4);
-        // Show Pass group only when Pass is selected (index 5)
-        pass_group_clone.set_visible(selected == 5);
-        // Show KDBX groups only when KeePassXC is selected (index 0)
-        let show_kdbx = selected == 0;
+        let backend = BackendIndex::from_u32(dropdown.selected());
+        bitwarden_group_clone.set_visible(backend == Some(BackendIndex::Bitwarden));
+        onepassword_group_clone.set_visible(backend == Some(BackendIndex::OnePassword));
+        passbolt_group_clone.set_visible(backend == Some(BackendIndex::Passbolt));
+        pass_group_clone.set_visible(backend == Some(BackendIndex::Pass));
+        let show_kdbx = backend == Some(BackendIndex::KeePassXc);
         kdbx_group_clone.set_visible(show_kdbx);
-        // Auth and status groups depend on both backend selection and kdbx_enabled
         let kdbx_enabled = kdbx_enabled_row_clone.is_active();
         auth_group_clone2.set_visible(show_kdbx && kdbx_enabled);
         status_group_clone2.set_visible(show_kdbx && kdbx_enabled);
@@ -1352,15 +1382,13 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
             }
         };
 
-        // Update version label based on selected backend
-        match selected {
-            0 => set_ver(&keepassxc_version_clone.borrow()),
-            1 => version_row_clone.set_visible(false),
-            2 => set_ver(&bitwarden_version_clone.borrow()),
-            3 => set_ver(&onepassword_version_clone.borrow()),
-            4 => set_ver(&passbolt_version_clone.borrow()),
-            5 => set_ver(&pass_version_clone.borrow()),
-            _ => version_row_clone.set_visible(false),
+        match backend {
+            Some(BackendIndex::KeePassXc) => set_ver(&keepassxc_version_clone.borrow()),
+            Some(BackendIndex::Bitwarden) => set_ver(&bitwarden_version_clone.borrow()),
+            Some(BackendIndex::OnePassword) => set_ver(&onepassword_version_clone.borrow()),
+            Some(BackendIndex::Passbolt) => set_ver(&passbolt_version_clone.borrow()),
+            Some(BackendIndex::Pass) => set_ver(&pass_version_clone.borrow()),
+            Some(BackendIndex::LibSecret) | None => version_row_clone.set_visible(false),
         }
     });
 
@@ -1564,19 +1592,19 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                 *st_avail.borrow_mut() = Some(det.secret_tool_available);
 
                 // Update version label for currently selected backend
-                let selected = dropdown.selected();
-                let cur_ver = match selected {
-                    0 => &det.keepassxc_version,
-                    2 => &det.bitwarden_version,
-                    3 => &det.onepassword_version,
-                    4 => &det.passbolt_version,
-                    5 => &det.pass_version,
-                    _ => &None,
+                let backend = BackendIndex::from_u32(dropdown.selected());
+                let cur_ver: &Option<String> = match backend {
+                    Some(BackendIndex::KeePassXc) => &det.keepassxc_version,
+                    Some(BackendIndex::Bitwarden) => &det.bitwarden_version,
+                    Some(BackendIndex::OnePassword) => &det.onepassword_version,
+                    Some(BackendIndex::Passbolt) => &det.passbolt_version,
+                    Some(BackendIndex::Pass) => &det.pass_version,
+                    Some(BackendIndex::LibSecret) | None => &None,
                 };
                 version_label.remove_css_class("dim-label");
                 version_label.remove_css_class("error");
                 version_label.remove_css_class("success");
-                if selected == 1 {
+                if backend == Some(BackendIndex::LibSecret) {
                     version_row.set_visible(false);
                 } else if let Some(v) = cur_ver {
                     version_label.set_text(&format!("v{v}"));
@@ -1997,16 +2025,10 @@ fn get_kdbx_password_from_keyring() -> Option<secrecy::SecretString> {
 /// Loads secret settings into UI controls
 #[allow(clippy::too_many_arguments)]
 pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSettings) {
-    // Indices: 0=KeePassXC, 1=libsecret, 2=Bitwarden, 3=1Password, 4=Passbolt, 5=Pass
-    let backend_index = match settings.preferred_backend {
-        SecretBackendType::KeePassXc | SecretBackendType::KdbxFile => 0,
-        SecretBackendType::LibSecret | SecretBackendType::MacOsKeychain => 1,
-        SecretBackendType::Bitwarden => 2,
-        SecretBackendType::OnePassword => 3,
-        SecretBackendType::Passbolt => 4,
-        SecretBackendType::Pass => 5,
-    };
-    widgets.secret_backend_dropdown.set_selected(backend_index);
+    let backend = BackendIndex::from_settings(settings.preferred_backend);
+    widgets
+        .secret_backend_dropdown
+        .set_selected(backend.as_u32());
     widgets.enable_fallback.set_active(settings.enable_fallback);
     widgets.kdbx_enabled_row.set_active(settings.kdbx_enabled);
 
@@ -2083,7 +2105,7 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     }
 
     // Show/hide groups based on selected backend
-    let show_kdbx = backend_index == 0;
+    let show_kdbx = backend == BackendIndex::KeePassXc;
     widgets.kdbx_group.set_visible(show_kdbx);
     widgets
         .auth_group
@@ -2091,10 +2113,18 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     widgets
         .status_group
         .set_visible(show_kdbx && settings.kdbx_enabled);
-    widgets.bitwarden_group.set_visible(backend_index == 2);
-    widgets.onepassword_group.set_visible(backend_index == 3);
-    widgets.passbolt_group.set_visible(backend_index == 4);
-    widgets.pass_group.set_visible(backend_index == 5);
+    widgets
+        .bitwarden_group
+        .set_visible(backend == BackendIndex::Bitwarden);
+    widgets
+        .onepassword_group
+        .set_visible(backend == BackendIndex::OnePassword);
+    widgets
+        .passbolt_group
+        .set_visible(backend == BackendIndex::Passbolt);
+    widgets
+        .pass_group
+        .set_visible(backend == BackendIndex::Pass);
     widgets.password_row.set_visible(settings.kdbx_use_password);
     widgets
         .kdbx_storage_combo
@@ -2293,16 +2323,8 @@ pub fn collect_secret_settings(
     widgets: &SecretsPageWidgets,
     settings: &Rc<RefCell<rustconn_core::config::AppSettings>>,
 ) -> SecretSettings {
-    // Indices: 0=KeePassXC, 1=libsecret, 2=Bitwarden, 3=1Password, 4=Passbolt, 5=Pass
-    let preferred_backend = match widgets.secret_backend_dropdown.selected() {
-        0 => SecretBackendType::KeePassXc,
-        1 => SecretBackendType::LibSecret,
-        2 => SecretBackendType::Bitwarden,
-        3 => SecretBackendType::OnePassword,
-        4 => SecretBackendType::Passbolt,
-        5 => SecretBackendType::Pass,
-        _ => SecretBackendType::default(),
-    };
+    let preferred_backend = BackendIndex::from_u32(widgets.secret_backend_dropdown.selected())
+        .map_or_else(SecretBackendType::default, BackendIndex::to_settings);
 
     let kdbx_path = {
         let path_text = widgets.kdbx_path_entry.text();

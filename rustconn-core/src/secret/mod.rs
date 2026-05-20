@@ -119,4 +119,63 @@ impl CredentialStorage {
             Self::None
         }
     }
+
+    /// Stable index used by the GUI to position this variant inside a
+    /// 3-element `gtk4::StringList` (`None=0`, `EncryptedFile=1`,
+    /// `SystemKeyring=2`). The order is part of the widget contract — do
+    /// not reorder without updating every storage combo `StringList`
+    /// initializer in the GUI layer.
+    #[must_use]
+    pub const fn as_index(self) -> u32 {
+        match self {
+            Self::None => 0,
+            Self::EncryptedFile => 1,
+            Self::SystemKeyring => 2,
+        }
+    }
+
+    /// Inverse of [`Self::as_index`]. Returns `None` for unknown indices so
+    /// callers can decide whether to surface a bug or fall back silently
+    /// (typical UI fallback: `unwrap_or(Self::None)`).
+    #[must_use]
+    pub const fn from_index(idx: u32) -> Option<Self> {
+        match idx {
+            0 => Some(Self::None),
+            1 => Some(Self::EncryptedFile),
+            2 => Some(Self::SystemKeyring),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod credential_storage_index_tests {
+    use super::CredentialStorage;
+
+    #[test]
+    fn as_index_is_stable() {
+        assert_eq!(CredentialStorage::None.as_index(), 0);
+        assert_eq!(CredentialStorage::EncryptedFile.as_index(), 1);
+        assert_eq!(CredentialStorage::SystemKeyring.as_index(), 2);
+    }
+
+    #[test]
+    fn from_index_round_trips_all_variants() {
+        for variant in [
+            CredentialStorage::None,
+            CredentialStorage::EncryptedFile,
+            CredentialStorage::SystemKeyring,
+        ] {
+            assert_eq!(
+                CredentialStorage::from_index(variant.as_index()),
+                Some(variant)
+            );
+        }
+    }
+
+    #[test]
+    fn from_index_rejects_unknown() {
+        assert_eq!(CredentialStorage::from_index(3), None);
+        assert_eq!(CredentialStorage::from_index(u32::MAX), None);
+    }
 }

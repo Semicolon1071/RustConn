@@ -36,6 +36,23 @@ proptest! {
     }
 }
 
+// Property: `as_index` ↔ `from_index` round-trip for every variant, and
+// `from_index` rejects any index outside the declared range.
+proptest! {
+    #[test]
+    fn index_round_trip(idx in 0u32..=10) {
+        match CredentialStorage::from_index(idx) {
+            Some(storage) => {
+                prop_assert!(idx < 3);
+                prop_assert_eq!(storage.as_index(), idx);
+            }
+            None => {
+                prop_assert!(idx >= 3);
+            }
+        }
+    }
+}
+
 // Property: setting then reading a storage choice via the helper API
 // preserves the value for every backend.
 proptest! {
