@@ -3,10 +3,64 @@
 //! Provides generic store/retrieve/delete operations for all secret backends
 //! that need system keyring integration (GNOME Keyring, KDE Wallet, etc.).
 
+use secrecy::SecretString;
 use std::process::Stdio;
 use tokio::process::Command;
 
 use crate::error::{SecretError, SecretResult};
+
+/// Identifies which credential slot in the system keyring to access.
+///
+/// Each variant dispatches to one of the per-backend `store_X_in_keyring` /
+/// `get_X_from_keyring` functions, giving callers a single typed entry point
+/// instead of four parallel function sets.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum KeyringSlot {
+    /// Bitwarden master password
+    BitwardenMaster,
+    /// 1Password service account token
+    OnePasswordToken,
+    /// Passbolt GPG private key passphrase
+    PassboltPassphrase,
+    /// KeePassXC / KDBX database password
+    KdbxPassword,
+}
+
+impl KeyringSlot {
+    /// Stores the secret in the slot's underlying keyring entry.
+    ///
+    /// # Errors
+    /// Propagates the underlying per-backend store error. Most commonly
+    /// [`SecretError::BackendUnavailable`] when `secret-tool` is missing
+    /// or [`SecretError::StoreFailed`] when libsecret rejects the write.
+    pub async fn store(self, value: &SecretString) -> SecretResult<()> {
+        match self {
+            Self::BitwardenMaster => {
+                super::bitwarden::store_master_password_in_keyring(value).await
+            }
+            Self::OnePasswordToken => super::onepassword::store_token_in_keyring(value).await,
+            Self::PassboltPassphrase => super::passbolt::store_passphrase_in_keyring(value).await,
+            Self::KdbxPassword => super::keepassxc::store_kdbx_password_in_keyring(value).await,
+        }
+    }
+
+    /// Loads the slot's secret from the keyring.
+    ///
+    /// Returns `Ok(None)` when no entry exists in the slot (e.g. the user
+    /// has never saved a credential to it).
+    ///
+    /// # Errors
+    /// Propagates the underlying per-backend lookup error. Notably
+    /// [`SecretError::LibSecret`] if `secret-tool` cannot be spawned.
+    pub async fn load(self) -> SecretResult<Option<SecretString>> {
+        match self {
+            Self::BitwardenMaster => super::bitwarden::get_master_password_from_keyring().await,
+            Self::OnePasswordToken => super::onepassword::get_token_from_keyring().await,
+            Self::PassboltPassphrase => super::passbolt::get_passphrase_from_keyring().await,
+            Self::KdbxPassword => super::keepassxc::get_kdbx_password_from_keyring().await,
+        }
+    }
+}
 
 /// Application identifier used as the `application` attribute in keyring entries
 const APP_ID: &str = "rustconn";
@@ -125,4 +179,34 @@ pub async fn clear(key: &str) -> SecretResult<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod keyring_slot_tests {
+    use super::KeyringSlot;
+
+    #[test]
+    fn variants_are_pairwise_distinct() {
+        let all = [
+            KeyringSlot::BitwardenMaster,
+            KeyringSlot::OnePasswordToken,
+            KeyringSlot::PassboltPassphrase,
+            KeyringSlot::KdbxPassword,
+        ];
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn copy_and_debug_impls_compile() {
+        // Compile-time check that KeyringSlot is Copy + Debug; the
+        // UI tracing macros require both.
+        let slot = KeyringSlot::BitwardenMaster;
+        let copy = slot;
+        assert_eq!(slot, copy);
+        assert!(!format!("{slot:?}").is_empty());
+    }
 }

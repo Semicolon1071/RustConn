@@ -57,6 +57,7 @@ pub use keepassxc::{
     KeePassXcBackend, delete_kdbx_password_from_keyring, get_kdbx_password_from_keyring,
     store_kdbx_password_in_keyring,
 };
+pub use keyring::KeyringSlot;
 pub use libsecret::LibSecretBackend;
 #[cfg(target_os = "macos")]
 pub use macos_keychain::MacOsKeychainBackend;

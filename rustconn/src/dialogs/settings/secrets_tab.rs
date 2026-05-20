@@ -9,7 +9,7 @@ use gtk4::{
 };
 use libadwaita as adw;
 use rustconn_core::config::{SecretBackendType, SecretSettings};
-use rustconn_core::secret::{CredentialStorage, set_session_key};
+use rustconn_core::secret::{CredentialStorage, KeyringSlot, set_session_key};
 use secrecy::SecretString;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -664,7 +664,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 
             // If password field is empty, try loading from keyring
             let password = if password_text.is_empty() && save_to_keyring {
-                if let Some(val) = get_bw_password_from_keyring() {
+                if let Some(val) = keyring_load(KeyringSlot::BitwardenMaster) {
                     use secrecy::ExposeSecret;
                     val.expose_secret().to_string()
                 } else {
@@ -747,7 +747,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 
                 // Save to keyring if checkbox is active
                 if save_to_keyring {
-                    save_bw_password_to_keyring(&password);
+                    keyring_save(KeyringSlot::BitwardenMaster, &password);
                 }
             } else {
                 tracing::warn!(
@@ -1879,146 +1879,53 @@ fn update_status_label(label: &Label, text: &str, css_class: &str) {
     label.add_css_class(css_class);
 }
 
-/// Saves Bitwarden master password to system keyring via rustconn-core
-fn save_bw_password_to_keyring(password: &str) {
-    let secret = secrecy::SecretString::from(password.to_owned());
-    match crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::store_master_password_in_keyring(
-            &secret,
-        ))
-    }) {
-        Ok(Ok(())) => {
-            tracing::info!("Bitwarden master password saved to keyring");
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(%e, "Failed to save Bitwarden password to keyring");
-        }
-        Err(e) => {
-            tracing::warn!(%e, "Runtime error saving Bitwarden password to keyring");
-        }
+/// Human-readable name for a [`KeyringSlot`], used in tracing messages.
+fn slot_label(slot: KeyringSlot) -> &'static str {
+    match slot {
+        KeyringSlot::BitwardenMaster => "Bitwarden master password",
+        KeyringSlot::OnePasswordToken => "1Password token",
+        KeyringSlot::PassboltPassphrase => "Passbolt passphrase",
+        KeyringSlot::KdbxPassword => "KDBX password",
     }
 }
 
-/// Loads Bitwarden master password from system keyring via rustconn-core
-fn get_bw_password_from_keyring() -> Option<secrecy::SecretString> {
-    let result = crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::get_master_password_from_keyring())
-    });
-    match result {
+/// Sync wrapper around [`KeyringSlot::store`] for use from GTK signal
+/// handlers. Bridges to the shared Tokio runtime via `with_runtime` and
+/// swallows errors after logging — the keyring write is best-effort
+/// from the UI's perspective.
+fn keyring_save(slot: KeyringSlot, value: &str) {
+    let label = slot_label(slot);
+    let secret = secrecy::SecretString::from(value.to_owned());
+    match crate::async_utils::with_runtime(|rt| rt.block_on(slot.store(&secret))) {
+        Ok(Ok(())) => tracing::info!("{label} saved to keyring"),
+        Ok(Err(e)) => tracing::warn!(%e, "Failed to save {label} to keyring"),
+        Err(e) => tracing::warn!(%e, "Runtime error saving {label} to keyring"),
+    }
+}
+
+/// Sync wrapper around [`KeyringSlot::load`] for use from GTK signal
+/// handlers. Returns `None` on any error path (logged at `debug`) — the
+/// keyring read is best-effort and the user can always re-enter the
+/// credential manually.
+fn keyring_load(slot: KeyringSlot) -> Option<secrecy::SecretString> {
+    let label = slot_label(slot);
+    match crate::async_utils::with_runtime(|rt| rt.block_on(slot.load())) {
         Ok(Ok(Some(secret))) => {
-            tracing::debug!("Bitwarden master password loaded from keyring");
+            tracing::debug!("{label} loaded from keyring");
             Some(secret)
         }
         Ok(Ok(None)) => {
-            tracing::debug!("No Bitwarden password found in keyring");
+            tracing::debug!("No {label} found in keyring");
             None
         }
         Ok(Err(e)) => {
-            tracing::debug!(%e, "Failed to load Bitwarden password from keyring");
+            tracing::debug!(%e, "Failed to load {label} from keyring");
             None
         }
         Err(e) => {
-            tracing::debug!(%e, "Runtime error loading Bitwarden password from keyring");
+            tracing::debug!(%e, "Runtime error loading {label} from keyring");
             None
         }
-    }
-}
-
-/// Saves 1Password service account token to system keyring
-fn save_op_token_to_keyring(token: &str) {
-    let secret = secrecy::SecretString::from(token.to_owned());
-    match crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::store_token_in_keyring(&secret))
-    }) {
-        Ok(Ok(())) => {
-            tracing::info!("1Password token saved to keyring");
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(%e, "Failed to save 1Password token to keyring");
-        }
-        Err(e) => {
-            tracing::warn!(%e, "Runtime error saving 1Password token");
-        }
-    }
-}
-
-/// Loads 1Password service account token from system keyring
-fn get_op_token_from_keyring() -> Option<secrecy::SecretString> {
-    let result = crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::get_token_from_keyring())
-    });
-    match result {
-        Ok(Ok(Some(secret))) => {
-            tracing::debug!("1Password token loaded from keyring");
-            Some(secret)
-        }
-        Ok(Ok(None) | Err(_)) | Err(_) => None,
-    }
-}
-
-/// Saves Passbolt GPG passphrase to system keyring
-fn save_pb_passphrase_to_keyring(passphrase: &str) {
-    let secret = secrecy::SecretString::from(passphrase.to_owned());
-    match crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::store_passphrase_in_keyring(&secret))
-    }) {
-        Ok(Ok(())) => {
-            tracing::info!("Passbolt passphrase saved to keyring");
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(%e, "Failed to save Passbolt passphrase to keyring");
-        }
-        Err(e) => {
-            tracing::warn!(%e, "Runtime error saving Passbolt passphrase");
-        }
-    }
-}
-
-/// Loads Passbolt GPG passphrase from system keyring
-fn get_pb_passphrase_from_keyring() -> Option<secrecy::SecretString> {
-    let result = crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::get_passphrase_from_keyring())
-    });
-    match result {
-        Ok(Ok(Some(secret))) => {
-            tracing::debug!("Passbolt passphrase loaded from keyring");
-            Some(secret)
-        }
-        Ok(Ok(None) | Err(_)) | Err(_) => None,
-    }
-}
-
-/// Saves KDBX database password to system keyring
-fn save_kdbx_password_to_keyring(password: &str) {
-    let secret = secrecy::SecretString::from(password.to_owned());
-    match crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::store_kdbx_password_in_keyring(
-            &secret,
-        ))
-    }) {
-        Ok(Ok(())) => {
-            tracing::info!("KDBX password saved to keyring");
-        }
-        Ok(Err(e)) => {
-            tracing::warn!(%e, "Failed to save KDBX password to keyring");
-        }
-        Err(e) => {
-            tracing::warn!(%e, "Runtime error saving KDBX password");
-        }
-    }
-}
-
-/// Loads KDBX database password from system keyring
-fn get_kdbx_password_from_keyring() -> Option<secrecy::SecretString> {
-    let result = crate::async_utils::with_runtime(|rt| {
-        rt.block_on(rustconn_core::secret::get_kdbx_password_from_keyring())
-    });
-    match result {
-        Ok(Ok(Some(secret))) => {
-            tracing::debug!("KDBX password loaded from keyring");
-            Some(secret)
-        }
-        Ok(Ok(None) | Err(_)) | Err(_) => None,
     }
 }
 
@@ -2174,7 +2081,7 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
                     // The local Rc<RefCell<String>> may still hold the default
                     // "bw" if detection hasn't completed yet.
                     let bw_cmd = rustconn_core::secret::get_bw_cmd();
-                    let password = get_bw_password_from_keyring();
+                    let password = keyring_load(KeyringSlot::BitwardenMaster);
                     let password = if let Some(p) = password {
                         p
                     } else {
@@ -2242,10 +2149,11 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         tracing::debug!("Scheduling 1Password token auto-load from keyring (async)");
         glib::spawn_future_local(async move {
             let t_op = std::time::Instant::now();
-            let token = glib::spawn_future(async move { get_op_token_from_keyring() })
-                .await
-                .ok()
-                .flatten();
+            let token =
+                glib::spawn_future(async move { keyring_load(KeyringSlot::OnePasswordToken) })
+                    .await
+                    .ok()
+                    .flatten();
             tracing::debug!(
                 elapsed_ms = t_op.elapsed().as_millis(),
                 "load_secret_settings — 1Password keyring COMPLETED"
@@ -2271,10 +2179,11 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         tracing::debug!("Scheduling Passbolt passphrase auto-load (async)");
         glib::spawn_future_local(async move {
             let t_pb = std::time::Instant::now();
-            let passphrase = glib::spawn_future(async move { get_pb_passphrase_from_keyring() })
-                .await
-                .ok()
-                .flatten();
+            let passphrase =
+                glib::spawn_future(async move { keyring_load(KeyringSlot::PassboltPassphrase) })
+                    .await
+                    .ok()
+                    .flatten();
             tracing::debug!(
                 elapsed_ms = t_pb.elapsed().as_millis(),
                 "load_secret_settings — Passbolt keyring COMPLETED"
@@ -2297,10 +2206,11 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         tracing::debug!("Scheduling KDBX password auto-load (async)");
         glib::spawn_future_local(async move {
             let t_kdbx = std::time::Instant::now();
-            let password = glib::spawn_future(async move { get_kdbx_password_from_keyring() })
-                .await
-                .ok()
-                .flatten();
+            let password =
+                glib::spawn_future(async move { keyring_load(KeyringSlot::KdbxPassword) })
+                    .await
+                    .ok()
+                    .flatten();
             tracing::debug!(
                 elapsed_ms = t_kdbx.elapsed().as_millis(),
                 "load_secret_settings — KDBX keyring COMPLETED"
@@ -2518,25 +2428,25 @@ pub fn collect_secret_settings(
     if bitwarden_storage == CredentialStorage::SystemKeyring {
         let pw = widgets.bitwarden_password_entry.text();
         if !pw.is_empty() {
-            save_bw_password_to_keyring(&pw);
+            keyring_save(KeyringSlot::BitwardenMaster, &pw);
         }
     }
     if onepassword_storage == CredentialStorage::SystemKeyring {
         let token = widgets.onepassword_token_entry.text();
         if !token.is_empty() {
-            save_op_token_to_keyring(&token);
+            keyring_save(KeyringSlot::OnePasswordToken, &token);
         }
     }
     if passbolt_storage == CredentialStorage::SystemKeyring {
         let pp = widgets.passbolt_passphrase_entry.text();
         if !pp.is_empty() {
-            save_pb_passphrase_to_keyring(&pp);
+            keyring_save(KeyringSlot::PassboltPassphrase, &pp);
         }
     }
     if kdbx_storage == CredentialStorage::SystemKeyring {
         let pw = widgets.kdbx_password_entry.text();
         if !pw.is_empty() {
-            save_kdbx_password_to_keyring(&pw);
+            keyring_save(KeyringSlot::KdbxPassword, &pw);
         }
     }
 
