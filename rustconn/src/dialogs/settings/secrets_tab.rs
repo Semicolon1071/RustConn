@@ -1733,13 +1733,13 @@ fn check_bitwarden_status_sync(bw_cmd: &str) -> (String, &'static str) {
 /// Returns `(account_shorthand, token)` if such a line is found.
 fn parse_op_session_output(output: &str) -> Option<(String, String)> {
     for line in output.lines() {
-        if let Some(rest) = line.trim().strip_prefix("export OP_SESSION_") {
-            if let Some(eq) = rest.find('=') {
-                let shorthand = rest[..eq].to_string();
-                let token = rest[eq + 1..].trim_matches('"').to_string();
-                if !shorthand.is_empty() && !token.is_empty() {
-                    return Some((shorthand, token));
-                }
+        if let Some(rest) = line.trim().strip_prefix("export OP_SESSION_")
+            && let Some(eq) = rest.find('=')
+        {
+            let shorthand = rest[..eq].to_string();
+            let token = rest[eq + 1..].trim_matches('"').to_string();
+            if !shorthand.is_empty() && !token.is_empty() {
+                return Some((shorthand, token));
             }
         }
     }
