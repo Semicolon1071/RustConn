@@ -192,68 +192,109 @@ fn detect_secret_backends() -> SecretCliDetection {
     }
 }
 
-/// Return type for secrets page - contains all widgets needed for dynamic visibility
-#[allow(dead_code)] // Fields kept for GTK widget lifecycle
+/// KeePassXC / KDBX-file related widgets.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct KdbxWidgets {
+    pub group: adw::PreferencesGroup,
+    pub auth_group: adw::PreferencesGroup,
+    pub status_group: adw::PreferencesGroup,
+    pub enabled_row: adw::SwitchRow,
+    pub path_entry: Entry,
+    pub password_entry: PasswordEntry,
+    /// 3-state credential storage selector for the KDBX database password.
+    pub storage_combo: adw::ComboRow,
+    pub status_label: Label,
+    pub browse_button: Button,
+    pub check_button: Button,
+    pub key_file_entry: Entry,
+    pub key_file_browse_button: Button,
+    pub use_key_file_check: Switch,
+    pub use_password_check: Switch,
+    pub password_row: adw::ActionRow,
+    pub key_file_row: adw::ActionRow,
+    pub status_container: GtkBox,
+}
+
+/// Bitwarden CLI related widgets.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct BitwardenWidgets {
+    pub group: adw::PreferencesGroup,
+    pub status_label: Label,
+    pub unlock_button: Button,
+    pub password_entry: PasswordEntry,
+    /// 3-state credential storage selector for the Bitwarden master password.
+    pub storage_combo: adw::ComboRow,
+    pub use_api_key_check: Switch,
+    pub client_id_entry: Entry,
+    pub client_secret_entry: PasswordEntry,
+    /// Detected Bitwarden CLI command path (updated async).
+    pub cmd: Rc<RefCell<String>>,
+}
+
+/// 1Password CLI related widgets.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct OnePasswordWidgets {
+    pub group: adw::PreferencesGroup,
+    pub status_label: Label,
+    pub signin_button: Button,
+    pub token_entry: PasswordEntry,
+    /// 3-state credential storage selector for the 1Password service token.
+    pub storage_combo: adw::ComboRow,
+    /// Detected 1Password CLI command path (updated async).
+    pub cmd: Rc<RefCell<String>>,
+}
+
+/// Passbolt CLI related widgets.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct PassboltWidgets {
+    pub group: adw::PreferencesGroup,
+    pub status_label: Label,
+    pub server_url_entry: Entry,
+    pub open_vault_button: Button,
+    pub passphrase_entry: PasswordEntry,
+    /// 3-state credential storage selector for the Passbolt GPG passphrase.
+    pub storage_combo: adw::ComboRow,
+}
+
+/// Pass (Unix Password Manager) related widgets.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct PassWidgets {
+    pub group: adw::PreferencesGroup,
+    pub store_dir_entry: Entry,
+    pub store_dir_browse_button: Button,
+    pub status_label: Label,
+}
+
+/// Detection state shared across backends — populated by the background
+/// detection thread on first show.
+#[derive(Clone)]
+#[allow(dead_code)] // pub fields held for widget callbacks; consumer access via methods
+pub struct SharedDetectionState {
+    /// `None` = not yet detected, `Some(true/false)` = result known.
+    /// Read by every storage-combo handler to gate the keyring choice.
+    pub secret_tool_available: Rc<RefCell<Option<bool>>>,
+}
+
+/// Aggregate of the secrets settings page. Each backend's widgets live in
+/// its own sub-struct so consumers can take only what they need (Interface
+/// Segregation).
+#[derive(Clone)]
+#[allow(dead_code)] // page field kept for GTK widget lifecycle
 pub struct SecretsPageWidgets {
     pub page: adw::PreferencesPage,
     pub secret_backend_dropdown: DropDown,
     pub enable_fallback: CheckButton,
-    pub kdbx_path_entry: Entry,
-    pub kdbx_password_entry: PasswordEntry,
-    pub kdbx_enabled_row: adw::SwitchRow,
-    /// 3-state credential storage selector for KeePassXC database password.
-    pub kdbx_storage_combo: adw::ComboRow,
-    pub kdbx_status_label: Label,
-    pub kdbx_browse_button: Button,
-    pub kdbx_check_button: Button,
-    pub keepassxc_status_container: GtkBox,
-    pub kdbx_key_file_entry: Entry,
-    pub kdbx_key_file_browse_button: Button,
-    pub kdbx_use_key_file_check: Switch,
-    pub kdbx_use_password_check: Switch,
-    // Additional rows for visibility control
-    pub kdbx_group: adw::PreferencesGroup,
-    pub auth_group: adw::PreferencesGroup,
-    pub status_group: adw::PreferencesGroup,
-    pub password_row: adw::ActionRow,
-    pub key_file_row: adw::ActionRow,
-    // Bitwarden widgets
-    pub bitwarden_group: adw::PreferencesGroup,
-    pub bitwarden_status_label: Label,
-    pub bitwarden_unlock_button: Button,
-    pub bitwarden_password_entry: PasswordEntry,
-    /// 3-state credential storage selector for Bitwarden master password.
-    pub bitwarden_storage_combo: adw::ComboRow,
-    pub bitwarden_use_api_key_check: Switch,
-    pub bitwarden_client_id_entry: Entry,
-    pub bitwarden_client_secret_entry: PasswordEntry,
-    /// Detected Bitwarden CLI command path (updated async)
-    pub bitwarden_cmd: Rc<RefCell<String>>,
-    // 1Password widgets
-    pub onepassword_group: adw::PreferencesGroup,
-    pub onepassword_status_label: Label,
-    pub onepassword_signin_button: Button,
-    // Passbolt widgets
-    pub passbolt_group: adw::PreferencesGroup,
-    pub passbolt_status_label: Label,
-    pub passbolt_server_url_entry: Entry,
-    pub passbolt_open_vault_button: Button,
-    pub passbolt_passphrase_entry: PasswordEntry,
-    /// 3-state credential storage selector for Passbolt GPG passphrase.
-    pub passbolt_storage_combo: adw::ComboRow,
-    // 1Password credential widgets
-    pub onepassword_token_entry: PasswordEntry,
-    /// 3-state credential storage selector for 1Password service account token.
-    pub onepassword_storage_combo: adw::ComboRow,
-    /// Cached result of `which secret-tool` (populated by background detection)
-    pub secret_tool_available: Rc<RefCell<Option<bool>>>,
-    /// Detected 1Password CLI command path (updated async)
-    pub onepassword_cmd: Rc<RefCell<String>>,
-    // Pass widgets
-    pub pass_group: adw::PreferencesGroup,
-    pub pass_store_dir_entry: Entry,
-    pub pass_store_dir_browse_button: Button,
-    pub pass_status_label: Label,
+    pub bitwarden: BitwardenWidgets,
+    pub onepassword: OnePasswordWidgets,
+    pub passbolt: PassboltWidgets,
+    pub pass: PassWidgets,
+    pub kdbx: KdbxWidgets,
+    pub shared: SharedDetectionState,
 }
 
 /// Position of each backend inside the secret-backend `DropDown`'s
@@ -1514,49 +1555,61 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         page,
         secret_backend_dropdown,
         enable_fallback,
-        kdbx_path_entry,
-        kdbx_password_entry,
-        kdbx_enabled_row,
-        kdbx_storage_combo,
-        kdbx_status_label,
-        kdbx_browse_button,
-        kdbx_check_button,
-        keepassxc_status_container,
-        kdbx_key_file_entry,
-        kdbx_key_file_browse_button,
-        kdbx_use_key_file_check,
-        kdbx_use_password_check,
-        kdbx_group,
-        auth_group,
-        status_group,
-        password_row,
-        key_file_row,
-        bitwarden_group,
-        bitwarden_status_label,
-        bitwarden_unlock_button,
-        bitwarden_password_entry,
-        bitwarden_storage_combo,
-        bitwarden_use_api_key_check,
-        bitwarden_client_id_entry,
-        bitwarden_client_secret_entry,
-        bitwarden_cmd,
-        onepassword_group,
-        onepassword_status_label,
-        onepassword_signin_button,
-        passbolt_group,
-        passbolt_status_label,
-        passbolt_server_url_entry,
-        passbolt_open_vault_button,
-        passbolt_passphrase_entry,
-        passbolt_storage_combo,
-        onepassword_token_entry,
-        onepassword_storage_combo,
-        secret_tool_available,
-        onepassword_cmd,
-        pass_group,
-        pass_store_dir_entry,
-        pass_store_dir_browse_button,
-        pass_status_label,
+        bitwarden: BitwardenWidgets {
+            group: bitwarden_group,
+            status_label: bitwarden_status_label,
+            unlock_button: bitwarden_unlock_button,
+            password_entry: bitwarden_password_entry,
+            storage_combo: bitwarden_storage_combo,
+            use_api_key_check: bitwarden_use_api_key_check,
+            client_id_entry: bitwarden_client_id_entry,
+            client_secret_entry: bitwarden_client_secret_entry,
+            cmd: bitwarden_cmd,
+        },
+        onepassword: OnePasswordWidgets {
+            group: onepassword_group,
+            status_label: onepassword_status_label,
+            signin_button: onepassword_signin_button,
+            token_entry: onepassword_token_entry,
+            storage_combo: onepassword_storage_combo,
+            cmd: onepassword_cmd,
+        },
+        passbolt: PassboltWidgets {
+            group: passbolt_group,
+            status_label: passbolt_status_label,
+            server_url_entry: passbolt_server_url_entry,
+            open_vault_button: passbolt_open_vault_button,
+            passphrase_entry: passbolt_passphrase_entry,
+            storage_combo: passbolt_storage_combo,
+        },
+        pass: PassWidgets {
+            group: pass_group,
+            store_dir_entry: pass_store_dir_entry,
+            store_dir_browse_button: pass_store_dir_browse_button,
+            status_label: pass_status_label,
+        },
+        kdbx: KdbxWidgets {
+            group: kdbx_group,
+            auth_group,
+            status_group,
+            enabled_row: kdbx_enabled_row,
+            path_entry: kdbx_path_entry,
+            password_entry: kdbx_password_entry,
+            storage_combo: kdbx_storage_combo,
+            status_label: kdbx_status_label,
+            browse_button: kdbx_browse_button,
+            check_button: kdbx_check_button,
+            key_file_entry: kdbx_key_file_entry,
+            key_file_browse_button: kdbx_key_file_browse_button,
+            use_key_file_check: kdbx_use_key_file_check,
+            use_password_check: kdbx_use_password_check,
+            password_row,
+            key_file_row,
+            status_container: keepassxc_status_container,
+        },
+        shared: SharedDetectionState {
+            secret_tool_available,
+        },
     }
 }
 
@@ -2016,106 +2069,128 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         .secret_backend_dropdown
         .set_selected(backend.as_u32());
     widgets.enable_fallback.set_active(settings.enable_fallback);
-    widgets.kdbx_enabled_row.set_active(settings.kdbx_enabled);
+    widgets.kdbx.enabled_row.set_active(settings.kdbx_enabled);
 
     if let Some(path) = &settings.kdbx_path {
         widgets
-            .kdbx_path_entry
+            .kdbx
+            .path_entry
             .set_text(&path.display().to_string());
     }
 
     if let Some(key_file) = &settings.kdbx_key_file {
         widgets
-            .kdbx_key_file_entry
+            .kdbx
+            .key_file_entry
             .set_text(&key_file.display().to_string());
     }
 
     widgets
-        .kdbx_use_password_check
+        .kdbx
+        .use_password_check
         .set_active(settings.kdbx_use_password);
     widgets
-        .kdbx_use_key_file_check
+        .kdbx
+        .use_key_file_check
         .set_active(settings.kdbx_use_key_file);
-    set_storage_combo_value(&widgets.kdbx_storage_combo, settings.kdbx_storage());
+    set_storage_combo_value(&widgets.kdbx.storage_combo, settings.kdbx_storage());
 
     // Load Bitwarden storage choice
     set_storage_combo_value(
-        &widgets.bitwarden_storage_combo,
+        &widgets.bitwarden.storage_combo,
         settings.bitwarden_storage(),
     );
 
     // Load Bitwarden API key setting
     widgets
-        .bitwarden_use_api_key_check
+        .bitwarden
+        .use_api_key_check
         .set_active(settings.bitwarden_use_api_key);
 
     // Load Bitwarden API credentials if available (from encrypted storage)
     if let Some(ref client_id) = settings.bitwarden_client_id {
         use secrecy::ExposeSecret;
         widgets
-            .bitwarden_client_id_entry
+            .bitwarden
+            .client_id_entry
             .set_text(client_id.expose_secret());
     }
     if let Some(ref client_secret) = settings.bitwarden_client_secret {
         use secrecy::ExposeSecret;
         widgets
-            .bitwarden_client_secret_entry
+            .bitwarden
+            .client_secret_entry
             .set_text(client_secret.expose_secret());
     }
 
     // Load Passbolt server URL
     if let Some(ref url) = settings.passbolt_server_url {
-        widgets.passbolt_server_url_entry.set_text(url);
+        widgets.passbolt.server_url_entry.set_text(url);
     }
 
     // Load 1Password service account token if available
     if let Some(ref token) = settings.onepassword_service_account_token {
         use secrecy::ExposeSecret;
         widgets
-            .onepassword_token_entry
+            .onepassword
+            .token_entry
             .set_text(token.expose_secret());
     }
     set_storage_combo_value(
-        &widgets.onepassword_storage_combo,
+        &widgets.onepassword.storage_combo,
         settings.onepassword_storage(),
     );
 
     // Load Passbolt storage choice
-    set_storage_combo_value(&widgets.passbolt_storage_combo, settings.passbolt_storage());
+    set_storage_combo_value(&widgets.passbolt.storage_combo, settings.passbolt_storage());
 
     // Load Pass store directory
     if let Some(ref path) = settings.pass_store_dir {
         widgets
-            .pass_store_dir_entry
+            .pass
+            .store_dir_entry
             .set_text(&path.display().to_string());
     }
 
     // Show/hide groups based on selected backend
     let show_kdbx = backend == BackendIndex::KeePassXc;
-    widgets.kdbx_group.set_visible(show_kdbx);
+    widgets.kdbx.group.set_visible(show_kdbx);
     widgets
+        .kdbx
         .auth_group
         .set_visible(show_kdbx && settings.kdbx_enabled);
     widgets
+        .kdbx
         .status_group
         .set_visible(show_kdbx && settings.kdbx_enabled);
     widgets
-        .bitwarden_group
+        .bitwarden
+        .group
         .set_visible(backend == BackendIndex::Bitwarden);
     widgets
-        .onepassword_group
+        .onepassword
+        .group
         .set_visible(backend == BackendIndex::OnePassword);
     widgets
-        .passbolt_group
+        .passbolt
+        .group
         .set_visible(backend == BackendIndex::Passbolt);
     widgets
-        .pass_group
+        .pass
+        .group
         .set_visible(backend == BackendIndex::Pass);
-    widgets.password_row.set_visible(settings.kdbx_use_password);
     widgets
-        .kdbx_storage_combo
+        .kdbx
+        .password_row
         .set_visible(settings.kdbx_use_password);
-    widgets.key_file_row.set_visible(settings.kdbx_use_key_file);
+    widgets
+        .kdbx
+        .storage_combo
+        .set_visible(settings.kdbx_use_password);
+    widgets
+        .kdbx
+        .key_file_row
+        .set_visible(settings.kdbx_use_key_file);
 
     let (status_text, status_kind) = if settings.kdbx_enabled {
         if settings.kdbx_path.is_some() {
@@ -2126,11 +2201,11 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     } else {
         (i18n("Disabled"), StatusKind::Dim)
     };
-    update_status_label(&widgets.kdbx_status_label, &status_text, status_kind);
+    update_status_label(&widgets.kdbx.status_label, &status_text, status_kind);
 
     // Auto-unlock Bitwarden from keyring if configured
     if settings.bitwarden_save_to_keyring {
-        let status_label = widgets.bitwarden_status_label.clone();
+        let status_label = widgets.bitwarden.status_label.clone();
         tracing::debug!("Scheduling Bitwarden auto-unlock from keyring (async)");
         glib::spawn_future_local({
             let status_label = status_label.clone();
@@ -2211,11 +2286,11 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     if settings.onepassword_save_to_keyring {
         wire_keyring_autoload(
             KeyringSlot::OnePasswordToken,
-            widgets.onepassword_token_entry.clone(),
+            widgets.onepassword.token_entry.clone(),
             // Token is passed to `op` CLI via Command::env() in OnePasswordBackend,
             // no need to set a process-wide env var here.
             Some((
-                widgets.onepassword_status_label.clone(),
+                widgets.onepassword.status_label.clone(),
                 i18n("Token loaded from keyring"),
             )),
         );
@@ -2224,7 +2299,7 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     if settings.passbolt_save_to_keyring {
         wire_keyring_autoload(
             KeyringSlot::PassboltPassphrase,
-            widgets.passbolt_passphrase_entry.clone(),
+            widgets.passbolt.passphrase_entry.clone(),
             None,
         );
     }
@@ -2232,7 +2307,7 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
     if settings.kdbx_save_to_keyring {
         wire_keyring_autoload(
             KeyringSlot::KdbxPassword,
-            widgets.kdbx_password_entry.clone(),
+            widgets.kdbx.password_entry.clone(),
             None,
         );
     }
@@ -2247,7 +2322,7 @@ pub fn collect_secret_settings(
         .map_or_else(SecretBackendType::default, BackendIndex::to_settings);
 
     let kdbx_path = {
-        let path_text = widgets.kdbx_path_entry.text();
+        let path_text = widgets.kdbx.path_entry.text();
         if path_text.is_empty() {
             None
         } else {
@@ -2256,7 +2331,7 @@ pub fn collect_secret_settings(
     };
 
     let kdbx_key_file = {
-        let key_file_text = widgets.kdbx_key_file_entry.text();
+        let key_file_text = widgets.kdbx.key_file_entry.text();
         if key_file_text.is_empty() {
             None
         } else {
@@ -2265,16 +2340,16 @@ pub fn collect_secret_settings(
     };
 
     let (kdbx_password, kdbx_password_encrypted) = collect_secret_field(
-        storage_combo_value(&widgets.kdbx_storage_combo),
-        widgets.kdbx_password_entry.text().as_str(),
+        storage_combo_value(&widgets.kdbx.storage_combo),
+        widgets.kdbx.password_entry.text().as_str(),
         settings.borrow().secrets.kdbx_password_encrypted.clone(),
         "encrypted_password_placeholder",
     );
 
-    let bitwarden_storage = storage_combo_value(&widgets.bitwarden_storage_combo);
+    let bitwarden_storage = storage_combo_value(&widgets.bitwarden.storage_combo);
     let (bitwarden_password, bitwarden_password_encrypted) = collect_secret_field(
         bitwarden_storage,
-        widgets.bitwarden_password_entry.text().as_str(),
+        widgets.bitwarden.password_entry.text().as_str(),
         settings
             .borrow()
             .secrets
@@ -2284,11 +2359,11 @@ pub fn collect_secret_settings(
     );
 
     // Collect Bitwarden API key settings
-    let bitwarden_use_api_key = widgets.bitwarden_use_api_key_check.is_active();
+    let bitwarden_use_api_key = widgets.bitwarden.use_api_key_check.is_active();
     let bitwarden_save_to_keyring = bitwarden_storage == CredentialStorage::SystemKeyring;
 
     let (bitwarden_client_id, bitwarden_client_id_encrypted) = if bitwarden_use_api_key {
-        let client_id_text = widgets.bitwarden_client_id_entry.text();
+        let client_id_text = widgets.bitwarden.client_id_entry.text();
         if client_id_text.is_empty() {
             // Keep existing encrypted value if field is empty
             (
@@ -2314,7 +2389,7 @@ pub fn collect_secret_settings(
     };
 
     let (bitwarden_client_secret, bitwarden_client_secret_encrypted) = if bitwarden_use_api_key {
-        let client_secret_text = widgets.bitwarden_client_secret_entry.text();
+        let client_secret_text = widgets.bitwarden.client_secret_entry.text();
         if client_secret_text.is_empty() {
             // Keep existing encrypted value if field is empty
             (
@@ -2339,11 +2414,11 @@ pub fn collect_secret_settings(
         (None, None)
     };
 
-    let onepassword_storage = storage_combo_value(&widgets.onepassword_storage_combo);
+    let onepassword_storage = storage_combo_value(&widgets.onepassword.storage_combo);
     let (onepassword_service_account_token, onepassword_service_account_token_encrypted) =
         collect_secret_field(
             onepassword_storage,
-            widgets.onepassword_token_entry.text().as_str(),
+            widgets.onepassword.token_entry.text().as_str(),
             settings
                 .borrow()
                 .secrets
@@ -2352,10 +2427,10 @@ pub fn collect_secret_settings(
             "encrypted_token_placeholder",
         );
 
-    let passbolt_storage = storage_combo_value(&widgets.passbolt_storage_combo);
+    let passbolt_storage = storage_combo_value(&widgets.passbolt.storage_combo);
     let (passbolt_passphrase, passbolt_passphrase_encrypted) = collect_secret_field(
         passbolt_storage,
-        widgets.passbolt_passphrase_entry.text().as_str(),
+        widgets.passbolt.passphrase_entry.text().as_str(),
         settings
             .borrow()
             .secrets
@@ -2365,27 +2440,27 @@ pub fn collect_secret_settings(
     );
 
     // Save credentials to keyring when SystemKeyring storage is selected
-    let kdbx_storage = storage_combo_value(&widgets.kdbx_storage_combo);
+    let kdbx_storage = storage_combo_value(&widgets.kdbx.storage_combo);
     if bitwarden_storage == CredentialStorage::SystemKeyring {
-        let pw = widgets.bitwarden_password_entry.text();
+        let pw = widgets.bitwarden.password_entry.text();
         if !pw.is_empty() {
             keyring_save(KeyringSlot::BitwardenMaster, &pw);
         }
     }
     if onepassword_storage == CredentialStorage::SystemKeyring {
-        let token = widgets.onepassword_token_entry.text();
+        let token = widgets.onepassword.token_entry.text();
         if !token.is_empty() {
             keyring_save(KeyringSlot::OnePasswordToken, &token);
         }
     }
     if passbolt_storage == CredentialStorage::SystemKeyring {
-        let pp = widgets.passbolt_passphrase_entry.text();
+        let pp = widgets.passbolt.passphrase_entry.text();
         if !pp.is_empty() {
             keyring_save(KeyringSlot::PassboltPassphrase, &pp);
         }
     }
     if kdbx_storage == CredentialStorage::SystemKeyring {
-        let pw = widgets.kdbx_password_entry.text();
+        let pw = widgets.kdbx.password_entry.text();
         if !pw.is_empty() {
             keyring_save(KeyringSlot::KdbxPassword, &pw);
         }
@@ -2395,12 +2470,12 @@ pub fn collect_secret_settings(
         preferred_backend,
         enable_fallback: widgets.enable_fallback.is_active(),
         kdbx_path,
-        kdbx_enabled: widgets.kdbx_enabled_row.is_active(),
+        kdbx_enabled: widgets.kdbx.enabled_row.is_active(),
         kdbx_password,
         kdbx_password_encrypted,
         kdbx_key_file,
-        kdbx_use_key_file: widgets.kdbx_use_key_file_check.is_active(),
-        kdbx_use_password: widgets.kdbx_use_password_check.is_active(),
+        kdbx_use_key_file: widgets.kdbx.use_key_file_check.is_active(),
+        kdbx_use_password: widgets.kdbx.use_password_check.is_active(),
         bitwarden_password,
         bitwarden_password_encrypted,
         bitwarden_use_api_key,
@@ -2417,7 +2492,7 @@ pub fn collect_secret_settings(
         passbolt_passphrase_encrypted,
         passbolt_save_to_keyring: passbolt_storage == CredentialStorage::SystemKeyring,
         passbolt_server_url: {
-            let url_text = widgets.passbolt_server_url_entry.text();
+            let url_text = widgets.passbolt.server_url_entry.text();
             if url_text.is_empty() {
                 None
             } else {
@@ -2426,7 +2501,7 @@ pub fn collect_secret_settings(
         },
         // Collect Pass store directory
         pass_store_dir: {
-            let path_text = widgets.pass_store_dir_entry.text();
+            let path_text = widgets.pass.store_dir_entry.text();
             if path_text.is_empty() {
                 None
             } else {

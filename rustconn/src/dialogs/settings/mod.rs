@@ -992,35 +992,12 @@ impl SettingsDialog {
         let log_output_check_clone = self.log_output_check.clone();
         let log_timestamps_check_clone = self.log_timestamps_check.clone();
 
-        // Secret controls - clone individual widgets from secrets_widgets
-        let secret_backend_dropdown_clone = self.secrets_widgets.secret_backend_dropdown.clone();
-        let enable_fallback_clone = self.secrets_widgets.enable_fallback.clone();
-        let kdbx_path_entry_clone = self.secrets_widgets.kdbx_path_entry.clone();
-        let kdbx_enabled_row_clone = self.secrets_widgets.kdbx_enabled_row.clone();
-        let kdbx_password_entry_clone = self.secrets_widgets.kdbx_password_entry.clone();
-        let kdbx_storage_combo_clone = self.secrets_widgets.kdbx_storage_combo.clone();
-        let kdbx_key_file_entry_clone = self.secrets_widgets.kdbx_key_file_entry.clone();
-        let kdbx_use_key_file_check_clone = self.secrets_widgets.kdbx_use_key_file_check.clone();
-        let kdbx_use_password_check_clone = self.secrets_widgets.kdbx_use_password_check.clone();
-        let bitwarden_password_entry_clone = self.secrets_widgets.bitwarden_password_entry.clone();
-        let bitwarden_storage_combo_clone = self.secrets_widgets.bitwarden_storage_combo.clone();
-        let bitwarden_use_api_key_check_clone =
-            self.secrets_widgets.bitwarden_use_api_key_check.clone();
-        let bitwarden_client_id_entry_clone =
-            self.secrets_widgets.bitwarden_client_id_entry.clone();
-        let bitwarden_client_secret_entry_clone =
-            self.secrets_widgets.bitwarden_client_secret_entry.clone();
-        // Passbolt, 1Password, Pass — collect-only widgets cloned for the
-        // close-time settings collection.
-        let passbolt_passphrase_entry_clone =
-            self.secrets_widgets.passbolt_passphrase_entry.clone();
-        let passbolt_storage_combo_clone = self.secrets_widgets.passbolt_storage_combo.clone();
-        let passbolt_server_url_entry_clone =
-            self.secrets_widgets.passbolt_server_url_entry.clone();
-        let onepassword_token_entry_clone = self.secrets_widgets.onepassword_token_entry.clone();
-        let onepassword_storage_combo_clone =
-            self.secrets_widgets.onepassword_storage_combo.clone();
-        let pass_store_dir_entry_clone = self.secrets_widgets.pass_store_dir_entry.clone();
+        // Clone the entire secrets widgets aggregate for the close-time
+        // collection. Each GTK widget inside is a refcounted handle, so
+        // cloning the aggregate is cheap and avoids the previous pattern
+        // of cloning ~20 fields individually plus building a dummy-widget
+        // SecretsPageWidgets at collect time.
+        let secrets_widgets_clone = self.secrets_widgets.clone();
 
         // UI controls
         let color_scheme_box_clone = self.color_scheme_box.clone();
@@ -1098,56 +1075,9 @@ impl SettingsDialog {
                 &log_output_check_clone,
             );
 
-            // Collect secret settings - build temporary struct for collect function
-            let secrets_widgets_for_collect = SecretsPageWidgets {
-                page: adw::PreferencesPage::new(), // dummy, not used in collect
-                secret_backend_dropdown: secret_backend_dropdown_clone.clone(),
-                enable_fallback: enable_fallback_clone.clone(),
-                kdbx_path_entry: kdbx_path_entry_clone.clone(),
-                kdbx_password_entry: kdbx_password_entry_clone.clone(),
-                kdbx_enabled_row: kdbx_enabled_row_clone.clone(),
-                kdbx_storage_combo: kdbx_storage_combo_clone.clone(),
-                kdbx_status_label: Label::new(None), // dummy, not used in collect
-                kdbx_browse_button: Button::new(),   // dummy, not used in collect
-                kdbx_check_button: Button::new(),    // dummy, not used in collect
-                keepassxc_status_container: GtkBox::new(gtk4::Orientation::Vertical, 0),
-                kdbx_key_file_entry: kdbx_key_file_entry_clone.clone(),
-                kdbx_key_file_browse_button: Button::new(), // dummy
-                kdbx_use_key_file_check: kdbx_use_key_file_check_clone.clone(),
-                kdbx_use_password_check: kdbx_use_password_check_clone.clone(),
-                kdbx_group: adw::PreferencesGroup::new(), // dummy
-                auth_group: adw::PreferencesGroup::new(), // dummy
-                status_group: adw::PreferencesGroup::new(), // dummy
-                password_row: adw::ActionRow::new(),      // dummy
-                key_file_row: adw::ActionRow::new(),      // dummy
-                bitwarden_group: adw::PreferencesGroup::new(), // dummy
-                bitwarden_status_label: Label::new(None), // dummy
-                bitwarden_unlock_button: Button::new(),   // dummy
-                bitwarden_password_entry: bitwarden_password_entry_clone.clone(),
-                bitwarden_storage_combo: bitwarden_storage_combo_clone.clone(),
-                bitwarden_use_api_key_check: bitwarden_use_api_key_check_clone.clone(),
-                bitwarden_client_id_entry: bitwarden_client_id_entry_clone.clone(),
-                bitwarden_client_secret_entry: bitwarden_client_secret_entry_clone.clone(),
-                bitwarden_cmd: Rc::new(RefCell::new(String::new())), // dummy, not used in collect
-                onepassword_group: adw::PreferencesGroup::new(),     // dummy
-                onepassword_status_label: Label::new(None),          // dummy
-                onepassword_signin_button: Button::new(),            // dummy
-                onepassword_cmd: Rc::new(RefCell::new(String::new())), // dummy, not used in collect
-                passbolt_group: adw::PreferencesGroup::new(),        // dummy
-                passbolt_status_label: Label::new(None),             // dummy
-                passbolt_server_url_entry: passbolt_server_url_entry_clone.clone(),
-                passbolt_open_vault_button: Button::new(), // dummy, не використовується при збиранні
-                passbolt_passphrase_entry: passbolt_passphrase_entry_clone.clone(),
-                passbolt_storage_combo: passbolt_storage_combo_clone.clone(),
-                onepassword_token_entry: onepassword_token_entry_clone.clone(),
-                onepassword_storage_combo: onepassword_storage_combo_clone.clone(),
-                secret_tool_available: Rc::new(RefCell::new(None)), // dummy, не використовується при збиранні
-                pass_group: adw::PreferencesGroup::new(), // dummy, не використовується при збиранні
-                pass_store_dir_entry: pass_store_dir_entry_clone.clone(),
-                pass_store_dir_browse_button: Button::new(), // dummy, не використовується при збиранні
-                pass_status_label: Label::new(None), // dummy, не використовується при збиранні
-            };
-            let secrets = collect_secret_settings(&secrets_widgets_for_collect, &settings_clone);
+            // Collect secret settings — the secrets_widgets aggregate is
+            // refcounted under the hood; the clone above is cheap.
+            let secrets = collect_secret_settings(&secrets_widgets_clone, &settings_clone);
 
             // Collect UI settings
             let conn_list = connections_clone.borrow();
