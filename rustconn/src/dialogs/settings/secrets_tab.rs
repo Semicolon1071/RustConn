@@ -1879,6 +1879,41 @@ fn update_status_label(label: &Label, text: &str, css_class: &str) {
     label.add_css_class(css_class);
 }
 
+/// Collects an encryptable secret from a UI text field, honouring the
+/// chosen [`CredentialStorage`] variant.
+///
+/// - [`CredentialStorage::EncryptedFile`]: empty entry preserves the
+///   prior encrypted blob (no clobber); non-empty entry returns the new
+///   plaintext alongside the existing blob (or a placeholder if none
+///   yet exists, marking the slot as "encrypted but pending write").
+/// - [`CredentialStorage::SystemKeyring`] and [`CredentialStorage::None`]:
+///   both clear the encrypted slot. The keyring path writes elsewhere;
+///   the no-save path persists nothing.
+///
+/// Returns `(plaintext, encrypted_marker)` shaped to drop directly into
+/// the matching `SecretSettings` fields.
+fn collect_secret_field(
+    storage: CredentialStorage,
+    entry_text: &str,
+    existing_encrypted: Option<String>,
+    placeholder: &str,
+) -> (Option<secrecy::SecretString>, Option<String>) {
+    match storage {
+        CredentialStorage::EncryptedFile => {
+            if entry_text.is_empty() {
+                // Keep prior encrypted blob if the user left the field blank.
+                (None, existing_encrypted)
+            } else {
+                let secret = secrecy::SecretString::new(entry_text.to_owned().into());
+                let encrypted = existing_encrypted.or_else(|| Some(placeholder.to_owned()));
+                (Some(secret), encrypted)
+            }
+        }
+        // For System keyring or None: never write encrypted blob.
+        CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
+    }
+}
+
 /// Human-readable name for a [`KeyringSlot`], used in tracing messages.
 fn slot_label(slot: KeyringSlot) -> &'static str {
     match slot {
@@ -2254,61 +2289,24 @@ pub fn collect_secret_settings(
         }
     };
 
-    let (kdbx_password, kdbx_password_encrypted) = {
-        let storage = storage_combo_value(&widgets.kdbx_storage_combo);
-        match storage {
-            CredentialStorage::EncryptedFile => {
-                let password_text = widgets.kdbx_password_entry.text();
-                if password_text.is_empty() {
-                    (
-                        None,
-                        settings.borrow().secrets.kdbx_password_encrypted.clone(),
-                    )
-                } else {
-                    let password = secrecy::SecretString::new(password_text.to_string().into());
-                    let encrypted = settings
-                        .borrow()
-                        .secrets
-                        .kdbx_password_encrypted
-                        .clone()
-                        .or_else(|| Some("encrypted_password_placeholder".to_string()));
-                    (Some(password), encrypted)
-                }
-            }
-            // For System keyring or None: never write encrypted blob.
-            CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
-        }
-    };
+    let (kdbx_password, kdbx_password_encrypted) = collect_secret_field(
+        storage_combo_value(&widgets.kdbx_storage_combo),
+        widgets.kdbx_password_entry.text().as_str(),
+        settings.borrow().secrets.kdbx_password_encrypted.clone(),
+        "encrypted_password_placeholder",
+    );
 
-    // Collect Bitwarden password if save is enabled
     let bitwarden_storage = storage_combo_value(&widgets.bitwarden_storage_combo);
-    let (bitwarden_password, bitwarden_password_encrypted) = match bitwarden_storage {
-        CredentialStorage::EncryptedFile => {
-            let password_text = widgets.bitwarden_password_entry.text();
-            if password_text.is_empty() {
-                // Keep existing encrypted password if field is empty but
-                // encrypted-file storage is selected.
-                (
-                    None,
-                    settings
-                        .borrow()
-                        .secrets
-                        .bitwarden_password_encrypted
-                        .clone(),
-                )
-            } else {
-                let password = secrecy::SecretString::new(password_text.to_string().into());
-                let encrypted = settings
-                    .borrow()
-                    .secrets
-                    .bitwarden_password_encrypted
-                    .clone()
-                    .or_else(|| Some("encrypted_password_placeholder".to_string()));
-                (Some(password), encrypted)
-            }
-        }
-        CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
-    };
+    let (bitwarden_password, bitwarden_password_encrypted) = collect_secret_field(
+        bitwarden_storage,
+        widgets.bitwarden_password_entry.text().as_str(),
+        settings
+            .borrow()
+            .secrets
+            .bitwarden_password_encrypted
+            .clone(),
+        "encrypted_password_placeholder",
+    );
 
     // Collect Bitwarden API key settings
     let bitwarden_use_api_key = widgets.bitwarden_use_api_key_check.is_active();
@@ -2366,62 +2364,30 @@ pub fn collect_secret_settings(
         (None, None)
     };
 
-    // Collect 1Password service account token
     let onepassword_storage = storage_combo_value(&widgets.onepassword_storage_combo);
     let (onepassword_service_account_token, onepassword_service_account_token_encrypted) =
-        match onepassword_storage {
-            CredentialStorage::EncryptedFile => {
-                let token_text = widgets.onepassword_token_entry.text();
-                if token_text.is_empty() {
-                    (
-                        None,
-                        settings
-                            .borrow()
-                            .secrets
-                            .onepassword_service_account_token_encrypted
-                            .clone(),
-                    )
-                } else {
-                    let token = secrecy::SecretString::new(token_text.to_string().into());
-                    let encrypted = settings
-                        .borrow()
-                        .secrets
-                        .onepassword_service_account_token_encrypted
-                        .clone()
-                        .or_else(|| Some("encrypted_token_placeholder".to_string()));
-                    (Some(token), encrypted)
-                }
-            }
-            CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
-        };
+        collect_secret_field(
+            onepassword_storage,
+            widgets.onepassword_token_entry.text().as_str(),
+            settings
+                .borrow()
+                .secrets
+                .onepassword_service_account_token_encrypted
+                .clone(),
+            "encrypted_token_placeholder",
+        );
 
-    // Collect Passbolt passphrase
     let passbolt_storage = storage_combo_value(&widgets.passbolt_storage_combo);
-    let (passbolt_passphrase, passbolt_passphrase_encrypted) = match passbolt_storage {
-        CredentialStorage::EncryptedFile => {
-            let passphrase_text = widgets.passbolt_passphrase_entry.text();
-            if passphrase_text.is_empty() {
-                (
-                    None,
-                    settings
-                        .borrow()
-                        .secrets
-                        .passbolt_passphrase_encrypted
-                        .clone(),
-                )
-            } else {
-                let passphrase = secrecy::SecretString::new(passphrase_text.to_string().into());
-                let encrypted = settings
-                    .borrow()
-                    .secrets
-                    .passbolt_passphrase_encrypted
-                    .clone()
-                    .or_else(|| Some("encrypted_passphrase_placeholder".to_string()));
-                (Some(passphrase), encrypted)
-            }
-        }
-        CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
-    };
+    let (passbolt_passphrase, passbolt_passphrase_encrypted) = collect_secret_field(
+        passbolt_storage,
+        widgets.passbolt_passphrase_entry.text().as_str(),
+        settings
+            .borrow()
+            .secrets
+            .passbolt_passphrase_encrypted
+            .clone(),
+        "encrypted_passphrase_placeholder",
+    );
 
     // Save credentials to keyring when SystemKeyring storage is selected
     let kdbx_storage = storage_combo_value(&widgets.kdbx_storage_combo);
@@ -2492,5 +2458,84 @@ pub fn collect_secret_settings(
                 Some(std::path::PathBuf::from(path_text.as_str()))
             }
         },
+    }
+}
+
+#[cfg(test)]
+mod collect_secret_field_tests {
+    use super::collect_secret_field;
+    use rustconn_core::secret::CredentialStorage;
+    use secrecy::ExposeSecret;
+
+    #[test]
+    fn none_storage_always_returns_pair_of_none() {
+        let (secret, encrypted) = collect_secret_field(
+            CredentialStorage::None,
+            "ignored",
+            Some("prior".to_owned()),
+            "placeholder",
+        );
+        assert!(secret.is_none());
+        assert!(encrypted.is_none());
+    }
+
+    #[test]
+    fn keyring_storage_clears_encrypted_blob() {
+        let (secret, encrypted) = collect_secret_field(
+            CredentialStorage::SystemKeyring,
+            "value",
+            Some("prior-blob".to_owned()),
+            "placeholder",
+        );
+        assert!(secret.is_none());
+        assert!(encrypted.is_none(), "keyring path must clear the blob");
+    }
+
+    #[test]
+    fn encrypted_file_empty_entry_preserves_prior_blob() {
+        let (secret, encrypted) = collect_secret_field(
+            CredentialStorage::EncryptedFile,
+            "",
+            Some("prior-blob".to_owned()),
+            "placeholder",
+        );
+        assert!(secret.is_none());
+        assert_eq!(encrypted.as_deref(), Some("prior-blob"));
+    }
+
+    #[test]
+    fn encrypted_file_empty_entry_with_no_prior_blob_is_double_none() {
+        let (secret, encrypted) =
+            collect_secret_field(CredentialStorage::EncryptedFile, "", None, "placeholder");
+        assert!(secret.is_none());
+        assert!(encrypted.is_none());
+    }
+
+    #[test]
+    fn encrypted_file_non_empty_entry_keeps_prior_blob() {
+        let (secret, encrypted) = collect_secret_field(
+            CredentialStorage::EncryptedFile,
+            "new-pw",
+            Some("prior-blob".to_owned()),
+            "placeholder",
+        );
+        assert_eq!(secret.unwrap().expose_secret(), "new-pw");
+        assert_eq!(
+            encrypted.as_deref(),
+            Some("prior-blob"),
+            "non-empty entry must not overwrite an existing blob marker"
+        );
+    }
+
+    #[test]
+    fn encrypted_file_non_empty_entry_uses_placeholder_when_no_prior_blob() {
+        let (secret, encrypted) = collect_secret_field(
+            CredentialStorage::EncryptedFile,
+            "new-pw",
+            None,
+            "encrypted_password_placeholder",
+        );
+        assert_eq!(secret.unwrap().expose_secret(), "new-pw");
+        assert_eq!(encrypted.as_deref(), Some("encrypted_password_placeholder"));
     }
 }
