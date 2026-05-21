@@ -1914,6 +1914,46 @@ fn collect_secret_field(
     }
 }
 
+/// Schedules an async load of `slot` from the keyring; on success, sets
+/// the given password entry's text and optionally updates a status
+/// label.
+///
+/// The Bitwarden auto-unlock flow needs additional steps (vault status
+/// check, `bw unlock` subprocess, session-key capture) and does not use
+/// this helper — it calls [`keyring_load`] directly inside its own
+/// async block.
+fn wire_keyring_autoload(
+    slot: KeyringSlot,
+    entry: PasswordEntry,
+    success_status: Option<(Label, String)>,
+) {
+    let name = slot_label(slot);
+    tracing::debug!("Scheduling {name} auto-load from keyring (async)");
+    glib::spawn_future_local(async move {
+        let t = std::time::Instant::now();
+        let secret = glib::spawn_future(async move { keyring_load(slot) })
+            .await
+            .ok()
+            .flatten();
+        tracing::debug!(
+            elapsed_ms = t.elapsed().as_millis(),
+            "load_secret_settings — {name} keyring COMPLETED"
+        );
+
+        if let Some(secret) = secret {
+            use secrecy::ExposeSecret;
+            tracing::debug!("{name} loaded from keyring");
+            entry.set_text(secret.expose_secret());
+            tracing::info!("{name} restored from keyring");
+            if let Some((label, msg)) = success_status {
+                update_status_label(&label, &msg, "success");
+            }
+        } else {
+            tracing::debug!("No {name} found in keyring");
+        }
+    });
+}
+
 /// Human-readable name for a [`KeyringSlot`], used in tracing messages.
 fn slot_label(slot: KeyringSlot) -> &'static str {
     match slot {
@@ -2177,89 +2217,33 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         });
     }
 
-    // Auto-load 1Password token from keyring if configured
     if settings.onepassword_save_to_keyring {
-        let token_entry = widgets.onepassword_token_entry.clone();
-        let status_label = widgets.onepassword_status_label.clone();
-        tracing::debug!("Scheduling 1Password token auto-load from keyring (async)");
-        glib::spawn_future_local(async move {
-            let t_op = std::time::Instant::now();
-            let token =
-                glib::spawn_future(async move { keyring_load(KeyringSlot::OnePasswordToken) })
-                    .await
-                    .ok()
-                    .flatten();
-            tracing::debug!(
-                elapsed_ms = t_op.elapsed().as_millis(),
-                "load_secret_settings — 1Password keyring COMPLETED"
-            );
-
-            if let Some(token) = token {
-                use secrecy::ExposeSecret;
-                tracing::debug!("1Password token loaded from keyring");
-                token_entry.set_text(token.expose_secret());
-                // Token is passed to `op` CLI via Command::env() in OnePasswordBackend,
-                // no need to set process-wide env var.
-                update_status_label(&status_label, &i18n("Token loaded from keyring"), "success");
-                tracing::info!("1Password token set from keyring");
-            } else {
-                tracing::debug!("No 1Password token found in keyring");
-            }
-        });
+        wire_keyring_autoload(
+            KeyringSlot::OnePasswordToken,
+            widgets.onepassword_token_entry.clone(),
+            // Token is passed to `op` CLI via Command::env() in OnePasswordBackend,
+            // no need to set a process-wide env var here.
+            Some((
+                widgets.onepassword_status_label.clone(),
+                i18n("Token loaded from keyring"),
+            )),
+        );
     }
 
-    // Auto-load Passbolt passphrase from keyring if configured
     if settings.passbolt_save_to_keyring {
-        let passphrase_entry = widgets.passbolt_passphrase_entry.clone();
-        tracing::debug!("Scheduling Passbolt passphrase auto-load (async)");
-        glib::spawn_future_local(async move {
-            let t_pb = std::time::Instant::now();
-            let passphrase =
-                glib::spawn_future(async move { keyring_load(KeyringSlot::PassboltPassphrase) })
-                    .await
-                    .ok()
-                    .flatten();
-            tracing::debug!(
-                elapsed_ms = t_pb.elapsed().as_millis(),
-                "load_secret_settings — Passbolt keyring COMPLETED"
-            );
-
-            if let Some(passphrase) = passphrase {
-                use secrecy::ExposeSecret;
-                tracing::debug!("Passbolt passphrase loaded from keyring");
-                passphrase_entry.set_text(passphrase.expose_secret());
-                tracing::info!("Passbolt passphrase restored from keyring");
-            } else {
-                tracing::debug!("No Passbolt passphrase found in keyring");
-            }
-        });
+        wire_keyring_autoload(
+            KeyringSlot::PassboltPassphrase,
+            widgets.passbolt_passphrase_entry.clone(),
+            None,
+        );
     }
 
-    // Auto-load KeePassXC password from keyring if configured
     if settings.kdbx_save_to_keyring {
-        let password_entry = widgets.kdbx_password_entry.clone();
-        tracing::debug!("Scheduling KDBX password auto-load (async)");
-        glib::spawn_future_local(async move {
-            let t_kdbx = std::time::Instant::now();
-            let password =
-                glib::spawn_future(async move { keyring_load(KeyringSlot::KdbxPassword) })
-                    .await
-                    .ok()
-                    .flatten();
-            tracing::debug!(
-                elapsed_ms = t_kdbx.elapsed().as_millis(),
-                "load_secret_settings — KDBX keyring COMPLETED"
-            );
-
-            if let Some(password) = password {
-                use secrecy::ExposeSecret;
-                tracing::debug!("KDBX password loaded from keyring");
-                password_entry.set_text(password.expose_secret());
-                tracing::info!("KDBX password restored from keyring");
-            } else {
-                tracing::debug!("No KDBX password found in keyring");
-            }
-        });
+        wire_keyring_autoload(
+            KeyringSlot::KdbxPassword,
+            widgets.kdbx_password_entry.clone(),
+            None,
+        );
     }
 }
 
