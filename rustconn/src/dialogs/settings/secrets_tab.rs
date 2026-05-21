@@ -23,17 +23,17 @@ struct SecretCliDetection {
     bitwarden_installed: bool,
     bitwarden_cmd: String,
     bitwarden_version: Option<String>,
-    bitwarden_status: Option<(String, &'static str)>,
+    bitwarden_status: Option<Status>,
     onepassword_installed: bool,
     onepassword_cmd: String,
     onepassword_version: Option<String>,
-    onepassword_status: Option<(String, &'static str)>,
+    onepassword_status: Option<Status>,
     passbolt_installed: bool,
     passbolt_version: Option<String>,
-    passbolt_status: Option<(String, &'static str)>,
+    passbolt_status: Option<Status>,
     passbolt_server_url: Option<String>,
     pass_version: Option<String>,
-    pass_status: Option<(String, &'static str)>,
+    pass_status: Option<Status>,
     /// Whether `secret-tool` binary is available (for keyring operations)
     secret_tool_available: bool,
 }
@@ -145,18 +145,21 @@ fn detect_secret_backends() -> SecretCliDetection {
         if let Some(dir) = store_dir {
             let store_path = std::path::PathBuf::from(&dir);
             if store_path.exists() && store_path.join(".gpg-id").exists() {
-                Some((
+                Some(Status::new(
                     i18n_f("Initialized at {}", &[&store_path.display().to_string()]),
-                    "success",
+                    StatusKind::Success,
                 ))
             } else {
-                Some((
+                Some(Status::new(
                     i18n("Not initialized (run 'pass init &lt;gpg-id&gt;')"),
-                    "warning",
+                    StatusKind::Warning,
                 ))
             }
         } else {
-            Some((i18n("Cannot determine store directory"), "error"))
+            Some(Status::new(
+                i18n("Cannot determine store directory"),
+                StatusKind::Error,
+            ))
         }
     } else {
         None
@@ -356,7 +359,7 @@ fn make_storage_combo(
                 update_status_label(
                     &status_label,
                     &i18n("Install libsecret-tools for keyring"),
-                    "warning",
+                    StatusKind::Warning,
                 );
                 tracing::warn!("secret-tool not found, cannot use system keyring");
                 // Revert without re-triggering this handler infinitely:
@@ -600,18 +603,22 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                     use secrecy::ExposeSecret;
                     val.expose_secret().to_string()
                 } else {
-                    update_status_label(&status_label, &i18n("Enter password"), "warning");
+                    update_status_label(
+                        &status_label,
+                        &i18n("Enter password"),
+                        StatusKind::Warning,
+                    );
                     return;
                 }
             } else if password_text.is_empty() {
-                update_status_label(&status_label, &i18n("Enter password"), "warning");
+                update_status_label(&status_label, &i18n("Enter password"), StatusKind::Warning);
                 return;
             } else {
                 password_text.to_string()
             };
 
             button.set_sensitive(false);
-            update_status_label(&status_label, &i18n("Unlocking..."), "dim-label");
+            update_status_label(&status_label, &i18n("Unlocking..."), StatusKind::Dim);
 
             let bw_cmd_str = bw_cmd.borrow().clone();
 
@@ -672,7 +679,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                     "Bitwarden GUI: unlock succeeded"
                 );
                 set_session_key(SecretString::from(session_key));
-                update_status_label(&status_label, &i18n("Unlocked"), "success");
+                update_status_label(&status_label, &i18n("Unlocked"), StatusKind::Success);
                 // Don't clear password_entry — it's a PasswordEntry (hidden),
                 // and clearing it causes the encrypted settings to keep a stale
                 // password when the user saves settings with an empty field.
@@ -693,7 +700,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                 } else {
                     i18n("Unlock failed")
                 };
-                update_status_label(&status_label, &msg, "error");
+                update_status_label(&status_label, &msg, StatusKind::Error);
             }
 
             button.set_sensitive(true);
@@ -785,10 +792,10 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         let op_cmd = onepassword_cmd.clone();
         onepassword_signin_button.connect_clicked(move |button| {
             button.set_sensitive(false);
-            update_status_label(&status_label, &i18n("Signing in..."), "dim-label");
+            update_status_label(&status_label, &i18n("Signing in..."), StatusKind::Dim);
 
             let op_cmd_str = op_cmd.borrow().clone();
-            let (tx, rx) = std::sync::mpsc::channel::<(String, &'static str)>();
+            let (tx, rx) = std::sync::mpsc::channel::<(String, StatusKind)>();
             let op_cmd_thread = op_cmd_str.clone();
 
             std::thread::spawn(move || {
@@ -829,9 +836,9 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                                         && let Some(email) =
                                             v.get("email").and_then(|e| e.as_str())
                                     {
-                                        (i18n_f("Signed in: {}", &[email]), "success")
+                                        (i18n_f("Signed in: {}", &[email]), StatusKind::Success)
                                     } else {
-                                        (i18n("Signed in"), "success")
+                                        (i18n("Signed in"), StatusKind::Success)
                                     }
                                 }
                                 Ok(o) => {
@@ -839,11 +846,11 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                                         stderr = %String::from_utf8_lossy(&o.stderr).trim(),
                                         "op whoami failed even with session token"
                                     );
-                                    (i18n("Sign in succeeded"), "success")
+                                    (i18n("Sign in succeeded"), StatusKind::Success)
                                 }
                                 Err(e) => {
                                     tracing::warn!(error = %e, "op whoami spawn failed");
-                                    (i18n("Sign in succeeded"), "success")
+                                    (i18n("Sign in succeeded"), StatusKind::Success)
                                 }
                             }
                         } else {
@@ -854,7 +861,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                             // op signin exited 0 — treat as success even if
                             // we couldn't parse the token (e.g. biometric-only
                             // flow that writes no token to stdout)
-                            (i18n("Signed in"), "success")
+                            (i18n("Signed in"), StatusKind::Success)
                         }
                     }
                     Ok(output) => {
@@ -865,14 +872,14 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                             || stderr.contains("account list")
                             || stderr.contains("add an account")
                         {
-                            (i18n("No account configured — run 'op account add' in a terminal first"), "error")
+                            (i18n("No account configured — run 'op account add' in a terminal first"), StatusKind::Error)
                         } else {
-                            (i18n_f("Sign in failed: {}", &[&stderr]), "error")
+                            (i18n_f("Sign in failed: {}", &[&stderr]), StatusKind::Error)
                         }
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "Failed to run op signin");
-                        (i18n("Failed to run op signin"), "error")
+                        (i18n("Failed to run op signin"), StatusKind::Error)
                     }
                 };
 
@@ -990,13 +997,17 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
                     .arg(server_url)
                     .spawn();
                 if result.is_err() {
-                    update_status_label(&status_label, &i18n("Failed to open browser"), "error");
+                    update_status_label(
+                        &status_label,
+                        &i18n("Failed to open browser"),
+                        StatusKind::Error,
+                    );
                 }
             } else {
                 update_status_label(
                     &status_label,
                     &i18n("Enter server URL or run 'passbolt configure'"),
-                    "warning",
+                    StatusKind::Warning,
                 );
             }
         });
@@ -1424,7 +1435,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
             update_status_label(
                 &kdbx_status_label_check,
                 &i18n("No database selected"),
-                "warning",
+                StatusKind::Warning,
             );
             return;
         }
@@ -1463,10 +1474,14 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 
         match result {
             Ok(()) => {
-                update_status_label(&kdbx_status_label_check, &i18n("Connected"), "success");
+                update_status_label(
+                    &kdbx_status_label_check,
+                    &i18n("Connected"),
+                    StatusKind::Success,
+                );
             }
             Err(e) => {
-                update_status_label(&kdbx_status_label_check, &e.to_string(), "error");
+                update_status_label(&kdbx_status_label_check, &e.to_string(), StatusKind::Error);
             }
         }
     });
@@ -1548,32 +1563,40 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 
                 // Update Bitwarden status
                 bw_unlock_btn.set_sensitive(det.bitwarden_installed);
-                if let Some((text, css)) = det.bitwarden_status {
-                    update_status_label(&bw_status_label, &text, css);
+                if let Some(s) = det.bitwarden_status {
+                    update_status_label(&bw_status_label, &s.text, s.kind);
                 } else {
-                    update_status_label(&bw_status_label, &i18n("Not installed"), "error");
+                    update_status_label(
+                        &bw_status_label,
+                        &i18n("Not installed"),
+                        StatusKind::Error,
+                    );
                 }
 
                 // Update 1Password status
                 op_signin_btn.set_sensitive(det.onepassword_installed);
-                if let Some((text, css)) = det.onepassword_status {
-                    update_status_label(&op_status_label, &text, css);
+                if let Some(s) = det.onepassword_status {
+                    update_status_label(&op_status_label, &s.text, s.kind);
                 } else {
-                    update_status_label(&op_status_label, &i18n("Not installed"), "error");
+                    update_status_label(
+                        &op_status_label,
+                        &i18n("Not installed"),
+                        StatusKind::Error,
+                    );
                 }
 
                 // Update Passbolt status
                 pb_vault_btn.set_sensitive(det.passbolt_installed);
-                if let Some((text, css)) = det.passbolt_status {
-                    update_status_label(&pb_status_label, &text, css);
+                if let Some(s) = det.passbolt_status {
+                    update_status_label(&pb_status_label, &s.text, s.kind);
                     if det.passbolt_installed {
                         pb_open_button.set_sensitive(true);
                     }
                 }
 
                 // Update Pass status label
-                if let Some((text, css)) = det.pass_status {
-                    update_status_label(&pass_status_label, &text, css);
+                if let Some(s) = det.pass_status {
+                    update_status_label(&pass_status_label, &s.text, s.kind);
                 }
 
                 // Update Passbolt URL from detection if empty
@@ -1641,7 +1664,7 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 }
 
 /// Checks Bitwarden vault status synchronously
-fn check_bitwarden_status_sync(bw_cmd: &str) -> (String, &'static str) {
+fn check_bitwarden_status_sync(bw_cmd: &str) -> Status {
     let output = std::process::Command::new(bw_cmd).arg("status").output();
 
     match output {
@@ -1651,15 +1674,15 @@ fn check_bitwarden_status_sync(bw_cmd: &str) -> (String, &'static str) {
                 && let Some(status_val) = status.get("status").and_then(|v| v.as_str())
             {
                 return match status_val {
-                    "unlocked" => (i18n("Unlocked"), "success"),
-                    "locked" => (i18n("Locked"), "warning"),
-                    "unauthenticated" => (i18n("Not logged in"), "error"),
-                    _ => (i18n_f("Status: {}", &[status_val]), "dim-label"),
+                    "unlocked" => Status::new(i18n("Unlocked"), StatusKind::Success),
+                    "locked" => Status::new(i18n("Locked"), StatusKind::Warning),
+                    "unauthenticated" => Status::new(i18n("Not logged in"), StatusKind::Error),
+                    _ => Status::new(i18n_f("Status: {}", &[status_val]), StatusKind::Dim),
                 };
             }
-            (i18n("Unknown"), "dim-label")
+            Status::new(i18n("Unknown"), StatusKind::Dim)
         }
-        _ => (i18n("Error checking status"), "error"),
+        _ => Status::new(i18n("Error checking status"), StatusKind::Error),
     }
 }
 
@@ -1686,7 +1709,7 @@ fn parse_op_session_output(output: &str) -> Option<(String, String)> {
 }
 
 /// Checks 1Password account status synchronously
-fn check_onepassword_status_sync(op_cmd: &str) -> (String, &'static str) {
+fn check_onepassword_status_sync(op_cmd: &str) -> Status {
     let output = std::process::Command::new(op_cmd)
         .args(["whoami", "--format", "json"])
         .output();
@@ -1697,43 +1720,41 @@ fn check_onepassword_status_sync(op_cmd: &str) -> (String, &'static str) {
             if let Ok(whoami) = serde_json::from_str::<serde_json::Value>(&stdout)
                 && let Some(email) = whoami.get("email").and_then(|v| v.as_str())
             {
-                return (i18n_f("Signed in: {}", &[email]), "success");
+                return Status::new(i18n_f("Signed in: {}", &[email]), StatusKind::Success);
             }
-            (i18n("Signed in"), "success")
+            Status::new(i18n("Signed in"), StatusKind::Success)
         }
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
-            if stderr.contains("not signed in") || stderr.contains("sign in") {
-                (i18n("Not signed in"), "error")
-            } else if stderr.contains("session expired") {
-                (i18n("Session expired"), "warning")
+            if stderr.contains("session expired") {
+                Status::new(i18n("Session expired"), StatusKind::Warning)
             } else {
-                (i18n("Not signed in"), "error")
+                // "not signed in", "sign in", or any other non-recognised stderr.
+                Status::new(i18n("Not signed in"), StatusKind::Error)
             }
         }
-        Err(_) => (i18n("Error checking status"), "error"),
+        Err(_) => Status::new(i18n("Error checking status"), StatusKind::Error),
     }
 }
 
 /// Checks Passbolt CLI configuration status synchronously
-fn check_passbolt_status_sync() -> (String, &'static str) {
+fn check_passbolt_status_sync() -> Status {
     let output = std::process::Command::new("passbolt")
         .args(["list", "user", "--json"])
         .output();
 
     match output {
-        Ok(o) if o.status.success() => (i18n("Configured"), "success"),
+        Ok(o) if o.status.success() => Status::new(i18n("Configured"), StatusKind::Success),
         Ok(o) => {
             let stderr = String::from_utf8_lossy(&o.stderr);
-            if stderr.contains("no configuration") {
-                (i18n("Not configured"), "error")
-            } else if stderr.contains("authentication") || stderr.contains("passphrase") {
-                (i18n("Authentication failed"), "warning")
+            if stderr.contains("authentication") || stderr.contains("passphrase") {
+                Status::new(i18n("Authentication failed"), StatusKind::Warning)
             } else {
-                (i18n("Not configured"), "error")
+                // "no configuration" or any other non-recognised stderr.
+                Status::new(i18n("Not configured"), StatusKind::Error)
             }
         }
-        Err(_) => (i18n("Error checking status"), "error"),
+        Err(_) => Status::new(i18n("Error checking status"), StatusKind::Error),
     }
 }
 
@@ -1780,14 +1801,87 @@ fn extract_session_key(output: &str) -> Option<String> {
     None
 }
 
+/// Severity of a status message shown in the secrets-tab status labels.
+///
+/// Maps 1-to-1 to the underlying GTK CSS classes ("success" / "warning" /
+/// "error" / "dim-label"). Using the enum at call sites instead of raw
+/// strings (a) prevents the historical class-name typo footgun and
+/// (b) lets comparisons (`kind == StatusKind::Warning`) work safely
+/// regardless of locale — i18n-translated status text used to be compared
+/// against English literals, breaking under non-English locales.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+enum StatusKind {
+    Success,
+    Warning,
+    Error,
+    Dim,
+}
+
+impl StatusKind {
+    /// The GTK CSS class corresponding to this severity. The full set of
+    /// classes is removed in [`update_status_label`] before this one is
+    /// added, so labels never carry stale classes.
+    const fn css_class(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Warning => "warning",
+            Self::Error => "error",
+            Self::Dim => "dim-label",
+        }
+    }
+}
+
+/// Translated status text paired with its severity.
+///
+/// Used as a return type from `check_*_status_sync` and as a field of
+/// [`SecretCliDetection`] so callers carry both the user-facing message
+/// and the severity classification through the same value.
+#[derive(Debug, Clone)]
+struct Status {
+    text: String,
+    kind: StatusKind,
+}
+
+impl Status {
+    fn new(text: impl Into<String>, kind: StatusKind) -> Self {
+        Self {
+            text: text.into(),
+            kind,
+        }
+    }
+}
+
 /// Updates the status label with text and CSS class
-fn update_status_label(label: &Label, text: &str, css_class: &str) {
+fn update_status_label(label: &Label, text: &str, kind: StatusKind) {
     label.set_text(text);
     label.remove_css_class("success");
     label.remove_css_class("warning");
     label.remove_css_class("error");
     label.remove_css_class("dim-label");
-    label.add_css_class(css_class);
+    label.add_css_class(kind.css_class());
+}
+
+#[cfg(test)]
+mod status_kind_tests {
+    use super::StatusKind;
+
+    #[test]
+    fn css_class_maps_all_variants() {
+        assert_eq!(StatusKind::Success.css_class(), "success");
+        assert_eq!(StatusKind::Warning.css_class(), "warning");
+        assert_eq!(StatusKind::Error.css_class(), "error");
+        assert_eq!(StatusKind::Dim.css_class(), "dim-label");
+    }
+
+    #[test]
+    fn equality_is_independent_of_text() {
+        // The whole point of StatusKind: comparing severity does not
+        // depend on the i18n'd label text. Regression guard for B-002.
+        let a = StatusKind::Warning;
+        let b = StatusKind::Warning;
+        assert_eq!(a, b);
+        assert_ne!(StatusKind::Warning, StatusKind::Error);
+    }
 }
 
 /// Collects an encryptable secret from a UI text field, honouring the
@@ -1857,7 +1951,7 @@ fn wire_keyring_autoload(
             entry.set_text(secret.expose_secret());
             tracing::info!("{name} restored from keyring");
             if let Some((label, msg)) = success_status {
-                update_status_label(&label, &msg, "success");
+                update_status_label(&label, &msg, StatusKind::Success);
             }
         } else {
             tracing::debug!("No {name} found in keyring");
@@ -2024,33 +2118,16 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
         .set_visible(settings.kdbx_use_password);
     widgets.key_file_row.set_visible(settings.kdbx_use_key_file);
 
-    let status_text = if settings.kdbx_enabled {
+    let (status_text, status_kind) = if settings.kdbx_enabled {
         if settings.kdbx_path.is_some() {
-            i18n("Configured")
+            (i18n("Configured"), StatusKind::Success)
         } else {
-            i18n("Database path required")
+            (i18n("Database path required"), StatusKind::Warning)
         }
     } else {
-        i18n("Disabled")
+        (i18n("Disabled"), StatusKind::Dim)
     };
-
-    widgets.kdbx_status_label.set_text(&status_text);
-
-    widgets.kdbx_status_label.remove_css_class("success");
-    widgets.kdbx_status_label.remove_css_class("warning");
-    widgets.kdbx_status_label.remove_css_class("error");
-    widgets.kdbx_status_label.remove_css_class("dim-label");
-
-    let status_css_class = if settings.kdbx_enabled {
-        if settings.kdbx_path.is_some() {
-            "success"
-        } else {
-            "warning"
-        }
-    } else {
-        "dim-label"
-    };
-    widgets.kdbx_status_label.add_css_class(status_css_class);
+    update_status_label(&widgets.kdbx_status_label, &status_text, status_kind);
 
     // Auto-unlock Bitwarden from keyring if configured
     if settings.bitwarden_save_to_keyring {
@@ -2079,8 +2156,12 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
                         "Got keyring password, checking vault status"
                     );
                     let bw_status = check_bitwarden_status_sync(&bw_cmd);
-                    if bw_status.0 != "Locked" {
-                        return Some((bw_status.0, bw_status.1, None));
+                    // Compare on the typed severity, not the i18n-translated
+                    // text — see BUGS.md B-002. In check_bitwarden_status_sync
+                    // the Warning severity is uniquely produced by the
+                    // "locked" status path.
+                    if bw_status.kind != StatusKind::Warning {
+                        return Some((bw_status.text, bw_status.kind, None));
                     }
                     let unlock_result = std::process::Command::new(&bw_cmd)
                         .arg("unlock")
@@ -2093,8 +2174,8 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
                             let stdout = String::from_utf8_lossy(&output.stdout).to_string();
                             if let Some(session_key) = extract_session_key(&stdout) {
                                 return Some((
-                                    "Unlocked".to_string(),
-                                    "success",
+                                    i18n("Unlocked"),
+                                    StatusKind::Success,
                                     Some(session_key),
                                 ));
                             }
@@ -2107,7 +2188,7 @@ pub fn load_secret_settings(widgets: &SecretsPageWidgets, settings: &SecretSetti
                             );
                         }
                     }
-                    Some(("Locked".to_string(), "warning", None))
+                    Some((i18n("Locked"), StatusKind::Warning, None))
                 })
                 .await
                 .ok()
