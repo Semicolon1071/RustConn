@@ -571,19 +571,12 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         .tooltip_text(i18n("Unlock Bitwarden vault"))
         .build();
 
-    let bw_status_box = GtkBox::builder()
-        .orientation(Orientation::Horizontal)
-        .spacing(12)
-        .valign(gtk4::Align::Center)
-        .build();
-    bw_status_box.append(&bitwarden_status_label);
-    bw_status_box.append(&bitwarden_unlock_button);
-
-    let bw_status_row = adw::ActionRow::builder()
-        .title(i18n("Vault Status"))
-        .subtitle(i18n("Login with 'bw login' in terminal first"))
-        .build();
-    bw_status_row.add_suffix(&bw_status_box);
+    let bw_status_row = build_status_action_row(
+        &i18n("Vault Status"),
+        Some(&i18n("Login with 'bw login' in terminal first")),
+        &bitwarden_status_label,
+        &bitwarden_unlock_button,
+    );
     bitwarden_group.add(&bw_status_row);
 
     // Connect unlock button
@@ -757,21 +750,14 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         .tooltip_text(i18n("Sign in to 1Password (biometric or master password)"))
         .build();
 
-    let op_status_box = GtkBox::builder()
-        .orientation(Orientation::Horizontal)
-        .spacing(12)
-        .valign(gtk4::Align::Center)
-        .build();
-    op_status_box.append(&onepassword_status_label);
-    op_status_box.append(&onepassword_signin_button);
-
-    let op_status_row = adw::ActionRow::builder()
-        .title(i18n("Account Status"))
-        .subtitle(i18n(
+    let op_status_row = build_status_action_row(
+        &i18n("Account Status"),
+        Some(&i18n(
             "Click Sign In to authenticate (biometric or master password)",
-        ))
-        .build();
-    op_status_row.add_suffix(&op_status_box);
+        )),
+        &onepassword_status_label,
+        &onepassword_signin_button,
+    );
     onepassword_group.add(&op_status_row);
 
     // Connect signin button - runs `op signin` directly so the session token
@@ -964,19 +950,12 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         .tooltip_text(i18n("Open Passbolt web vault in browser"))
         .build();
 
-    let pb_status_box = GtkBox::builder()
-        .orientation(Orientation::Horizontal)
-        .spacing(12)
-        .valign(gtk4::Align::Center)
-        .build();
-    pb_status_box.append(&passbolt_status_label);
-    pb_status_box.append(&passbolt_open_vault_button);
-
-    let pb_status_row = adw::ActionRow::builder()
-        .title(i18n("Server Status"))
-        .subtitle(i18n("Configure with 'passbolt configure' in terminal"))
-        .build();
-    pb_status_row.add_suffix(&pb_status_box);
+    let pb_status_row = build_status_action_row(
+        &i18n("Server Status"),
+        Some(&i18n("Configure with 'passbolt configure' in terminal")),
+        &passbolt_status_label,
+        &passbolt_open_vault_button,
+    );
     passbolt_group.add(&pb_status_row);
 
     // Connect Open Vault button
@@ -1067,30 +1046,11 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
     pass_group.add(&pass_status_row);
 
     // Setup browse button for pass store directory
-    {
-        let entry = pass_store_dir_entry.clone();
-        pass_store_dir_browse_button.connect_clicked(move |button| {
-            let entry_clone = entry.clone();
-            let dialog = FileDialog::builder()
-                .title(i18n("Select Password Store Directory"))
-                .modal(true)
-                .build();
-
-            if let Some(window) = button
-                .root()
-                .and_then(|r| r.downcast::<gtk4::Window>().ok())
-            {
-                dialog.select_folder(Some(&window), gtk4::gio::Cancellable::NONE, move |result| {
-                    if let Ok(file) = result {
-                        let path = file.path();
-                        if let Some(p) = path {
-                            entry_clone.set_text(&p.to_string_lossy());
-                        }
-                    }
-                });
-            }
-        });
-    }
+    wire_folder_browse(
+        &pass_store_dir_browse_button,
+        &pass_store_dir_entry,
+        &i18n("Select Password Store Directory"),
+    );
 
     page.add(&pass_group);
 
@@ -1235,18 +1195,12 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         .tooltip_text(i18n("Test database connection"))
         .build();
 
-    let status_box = GtkBox::builder()
-        .orientation(Orientation::Horizontal)
-        .spacing(12)
-        .valign(gtk4::Align::Center)
-        .build();
-    status_box.append(&kdbx_status_label);
-    status_box.append(&kdbx_check_button);
-
-    let status_row = adw::ActionRow::builder()
-        .title(i18n("Connection Status"))
-        .build();
-    status_row.add_suffix(&status_box);
+    let status_row = build_status_action_row(
+        &i18n("Connection Status"),
+        None,
+        &kdbx_status_label,
+        &kdbx_check_button,
+    );
     status_group.add(&status_row);
 
     page.add(&status_group);
@@ -1348,79 +1302,22 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
 
     // Initial version display set above as "Detecting..."
 
-    // Setup browse button for database file
-    let kdbx_path_entry_clone = kdbx_path_entry.clone();
-    kdbx_browse_button.connect_clicked(move |button| {
-        let entry = kdbx_path_entry_clone.clone();
-        let dialog = FileDialog::builder()
-            .title(i18n("Select KeePass Database"))
-            .modal(true)
-            .build();
+    wire_file_browse(
+        &kdbx_browse_button,
+        &kdbx_path_entry,
+        &i18n("Select KeePass Database"),
+        &[(&i18n("KeePass Database (*.kdbx)"), &["*.kdbx"])],
+    );
 
-        let filter = FileFilter::new();
-        filter.add_pattern("*.kdbx");
-        filter.set_name(Some(&i18n("KeePass Database (*.kdbx)")));
-
-        let filters = gtk4::gio::ListStore::new::<FileFilter>();
-        filters.append(&filter);
-        dialog.set_filters(Some(&filters));
-        dialog.set_default_filter(Some(&filter));
-
-        let root = button.root();
-        let window = root.and_then(|r| r.downcast::<gtk4::Window>().ok());
-
-        dialog.open(
-            window.as_ref(),
-            gtk4::gio::Cancellable::NONE,
-            move |result| {
-                if let Ok(file) = result
-                    && let Some(path) = file.path()
-                {
-                    entry.set_text(&path.display().to_string());
-                }
-            },
-        );
-    });
-
-    // Setup browse button for key file
-    let kdbx_key_file_entry_clone = kdbx_key_file_entry.clone();
-    kdbx_key_file_browse_button.connect_clicked(move |button| {
-        let entry = kdbx_key_file_entry_clone.clone();
-        let dialog = FileDialog::builder()
-            .title(i18n("Select Key File"))
-            .modal(true)
-            .build();
-
-        let filter = FileFilter::new();
-        filter.add_pattern("*.keyx");
-        filter.add_pattern("*.key");
-        filter.set_name(Some(&i18n("Key Files (*.keyx, *.key)")));
-
-        let all_filter = FileFilter::new();
-        all_filter.add_pattern("*");
-        all_filter.set_name(Some(&i18n("All Files")));
-
-        let filters = gtk4::gio::ListStore::new::<FileFilter>();
-        filters.append(&filter);
-        filters.append(&all_filter);
-        dialog.set_filters(Some(&filters));
-        dialog.set_default_filter(Some(&filter));
-
-        let root = button.root();
-        let window = root.and_then(|r| r.downcast::<gtk4::Window>().ok());
-
-        dialog.open(
-            window.as_ref(),
-            gtk4::gio::Cancellable::NONE,
-            move |result| {
-                if let Ok(file) = result
-                    && let Some(path) = file.path()
-                {
-                    entry.set_text(&path.display().to_string());
-                }
-            },
-        );
-    });
+    wire_file_browse(
+        &kdbx_key_file_browse_button,
+        &kdbx_key_file_entry,
+        &i18n("Select Key File"),
+        &[
+            (&i18n("Key Files (*.keyx, *.key)"), &["*.keyx", "*.key"]),
+            (&i18n("All Files"), &["*"]),
+        ],
+    );
 
     // Setup check connection button
     let kdbx_path_entry_check = kdbx_path_entry.clone();
@@ -1917,6 +1814,108 @@ fn collect_secret_field(
         // For System keyring or None: never write encrypted blob.
         CredentialStorage::SystemKeyring | CredentialStorage::None => (None, None),
     }
+}
+
+/// Builds a status row: an `AdwActionRow` whose suffix is a horizontal
+/// box containing a status `Label` and an action `Button`. Used by the
+/// Bitwarden / 1Password / Passbolt / KeePassXC tabs so each backend
+/// has the same visual layout for its connection-status surface.
+fn build_status_action_row(
+    title: &str,
+    subtitle: Option<&str>,
+    label: &Label,
+    button: &Button,
+) -> adw::ActionRow {
+    let status_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(12)
+        .valign(gtk4::Align::Center)
+        .build();
+    status_box.append(label);
+    status_box.append(button);
+
+    let builder = adw::ActionRow::builder().title(title);
+    let row = match subtitle {
+        Some(s) => builder.subtitle(s).build(),
+        None => builder.build(),
+    };
+    row.add_suffix(&status_box);
+    row
+}
+
+/// Wires a button to open a GTK `FileDialog` (file-picker mode) and
+/// write the selected path into `entry`. The first filter is set as
+/// the dialog's default. An empty `filters` slice disables filtering.
+fn wire_file_browse(button: &Button, entry: &Entry, title: &str, filters: &[(&str, &[&str])]) {
+    let title = title.to_string();
+    let filters: Vec<(String, Vec<String>)> = filters
+        .iter()
+        .map(|(label, patterns)| {
+            (
+                (*label).to_string(),
+                patterns.iter().map(|p| (*p).to_string()).collect(),
+            )
+        })
+        .collect();
+    let entry = entry.clone();
+    button.connect_clicked(move |btn| {
+        let dialog = FileDialog::builder().title(&title).modal(true).build();
+
+        if !filters.is_empty() {
+            let store = gtk4::gio::ListStore::new::<FileFilter>();
+            let mut default_filter: Option<FileFilter> = None;
+            for (label, patterns) in &filters {
+                let f = FileFilter::new();
+                for p in patterns {
+                    f.add_pattern(p);
+                }
+                f.set_name(Some(label));
+                if default_filter.is_none() {
+                    default_filter = Some(f.clone());
+                }
+                store.append(&f);
+            }
+            dialog.set_filters(Some(&store));
+            if let Some(ref f) = default_filter {
+                dialog.set_default_filter(Some(f));
+            }
+        }
+
+        let window = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok());
+        let entry = entry.clone();
+        dialog.open(
+            window.as_ref(),
+            gtk4::gio::Cancellable::NONE,
+            move |result| {
+                if let Ok(file) = result
+                    && let Some(path) = file.path()
+                {
+                    entry.set_text(&path.display().to_string());
+                }
+            },
+        );
+    });
+}
+
+/// Wires a button to open a GTK `FileDialog` (folder-picker mode) and
+/// write the selected directory path into `entry`.
+fn wire_folder_browse(button: &Button, entry: &Entry, title: &str) {
+    let title = title.to_string();
+    let entry = entry.clone();
+    button.connect_clicked(move |btn| {
+        let dialog = FileDialog::builder().title(&title).modal(true).build();
+        let Some(window) = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok()) else {
+            return;
+        };
+        let entry = entry.clone();
+        dialog.select_folder(Some(&window), gtk4::gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result
+                && let Some(p) = file.path()
+            {
+                entry.set_text(&p.to_string_lossy());
+            }
+        });
+    });
 }
 
 /// Schedules an async load of `slot` from the keyring; on success, sets
