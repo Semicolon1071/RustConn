@@ -38,177 +38,110 @@ struct SecretCliDetection {
     secret_tool_available: bool,
 }
 
+/// Extracts a canonical version number (e.g. "2.7.6") from a backend's
+/// raw `--version` output using core's [`VERSION_REGEX`]. Some core
+/// `detect_*` functions return the trimmed stdout verbatim ("KeePassXC
+/// 2.7.6"); the version label widget wants only the numeric part.
+fn extract_version(raw: Option<String>) -> Option<String> {
+    raw.and_then(|s| {
+        rustconn_core::secret::VERSION_REGEX
+            .captures(&s)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+    })
+}
+
+/// Fallback path probe for CLIs installed via the in-app CLI downloader
+/// (`cli_install_dir/<subdir>/<binary>`). Core's `detect_*` covers
+/// system paths and common user-bin directories but does not know about
+/// this app-private location.
+fn fill_from_flatpak_cli(
+    mut info: rustconn_core::secret::PasswordManagerInfo,
+    subdir: &str,
+    binary: &str,
+) -> rustconn_core::secret::PasswordManagerInfo {
+    if info.installed {
+        return info;
+    }
+    let Some(cli_dir) = rustconn_core::cli_download::get_cli_install_dir() else {
+        return info;
+    };
+    let path = cli_dir.join(subdir).join(binary);
+    if !path.exists() {
+        return info;
+    }
+    let path_str = path.to_string_lossy().to_string();
+    let Ok(out) = std::process::Command::new(&path_str)
+        .arg("--version")
+        .output()
+    else {
+        return info;
+    };
+    if !out.status.success() {
+        return info;
+    }
+    let version_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    info.installed = true;
+    info.path = Some(path);
+    info.version = Some(version_str);
+    info
+}
+
 /// Runs all secret backend CLI detection on a background thread.
 /// This function is `Send` and performs no GTK calls.
 fn detect_secret_backends() -> SecretCliDetection {
-    // KeePassXC
-    let keepassxc_installed = rustconn_core::flatpak::is_host_command_available("keepassxc-cli");
-    let keepassxc_version = if keepassxc_installed {
-        get_cli_version("keepassxc-cli", &["--version"])
-    } else {
-        None
+    use rustconn_core::secret::{
+        detect_bitwarden, detect_keepassxc, detect_onepassword, detect_pass, detect_passbolt,
     };
 
-    // Bitwarden
-    let mut bw_paths: Vec<String> = vec!["bw".to_string()];
-    if !rustconn_core::flatpak::is_flatpak() {
-        bw_paths.extend(["/snap/bin/bw".to_string(), "/usr/local/bin/bw".to_string()]);
-    }
-    if let Some(cli_dir) = rustconn_core::cli_download::get_cli_install_dir() {
-        let flatpak_bw = cli_dir.join("bitwarden").join("bw");
-        if flatpak_bw.exists() {
-            bw_paths.push(flatpak_bw.to_string_lossy().to_string());
-        }
-    }
-    let mut bitwarden_installed = false;
-    let mut bitwarden_cmd = "bw".to_string();
-    for path in &bw_paths {
-        if std::process::Command::new(path)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            bitwarden_installed = true;
-            bitwarden_cmd = path.clone();
-            break;
-        }
-    }
-    if !bitwarden_installed
-        && let Ok(output) = std::process::Command::new("which").arg("bw").output()
-        && output.status.success()
-    {
-        bitwarden_installed = true;
-        bitwarden_cmd = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    }
-    let bitwarden_version = if bitwarden_installed {
-        get_cli_version(&bitwarden_cmd, &["--version"])
-    } else {
-        None
-    };
-    let bitwarden_status = if bitwarden_installed {
-        Some(check_bitwarden_status_sync(&bitwarden_cmd))
-    } else {
-        None
-    };
+    let (keepassxc, bitwarden_info, onepassword_info, passbolt_info, pass_info) =
+        crate::async_utils::with_runtime(|rt| {
+            rt.block_on(async {
+                tokio::join!(
+                    detect_keepassxc(),
+                    detect_bitwarden(),
+                    detect_onepassword(),
+                    detect_passbolt(),
+                    detect_pass(),
+                )
+            })
+        })
+        .expect("tokio runtime construction failed");
 
-    // 1Password
-    let mut op_paths: Vec<String> = vec!["op".to_string()];
-    if !rustconn_core::flatpak::is_flatpak() {
-        op_paths.push("/usr/local/bin/op".to_string());
-    }
-    if let Some(cli_dir) = rustconn_core::cli_download::get_cli_install_dir() {
-        let flatpak_op = cli_dir.join("1password").join("op");
-        if flatpak_op.exists() {
-            op_paths.push(flatpak_op.to_string_lossy().to_string());
-        }
-    }
-    let mut onepassword_installed = false;
-    let mut onepassword_cmd = "op".to_string();
-    for path in &op_paths {
-        if std::process::Command::new(path)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            onepassword_installed = true;
-            onepassword_cmd = path.clone();
-            break;
-        }
-    }
-    if !onepassword_installed
-        && let Ok(output) = std::process::Command::new("which").arg("op").output()
-        && output.status.success()
-    {
-        onepassword_installed = true;
-        onepassword_cmd = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    }
-    let onepassword_version = if onepassword_installed {
-        get_cli_version(&onepassword_cmd, &["--version"])
-    } else {
-        None
-    };
-    let onepassword_status = if onepassword_installed {
-        Some(check_onepassword_status_sync(&onepassword_cmd))
-    } else {
-        None
-    };
+    // Core's detect_* checks the system path plus common user-bin
+    // directories. The in-app CLI downloader installs into a private
+    // directory that core does not know about — probe it explicitly.
+    let bitwarden = fill_from_flatpak_cli(bitwarden_info, "bitwarden", "bw");
+    let onepassword = fill_from_flatpak_cli(onepassword_info, "1password", "op");
+    let passbolt = fill_from_flatpak_cli(passbolt_info, "passbolt", "passbolt");
 
-    // Passbolt
-    let mut passbolt_paths: Vec<String> = vec!["passbolt".to_string()];
-    if !rustconn_core::flatpak::is_flatpak() {
-        passbolt_paths.push("/usr/local/bin/passbolt".to_string());
-    }
-    if let Some(cli_dir) = rustconn_core::cli_download::get_cli_install_dir() {
-        let flatpak_pb = cli_dir.join("passbolt").join("passbolt");
-        if flatpak_pb.exists() {
-            passbolt_paths.push(flatpak_pb.to_string_lossy().to_string());
-        }
-    }
-    let mut passbolt_installed = false;
-    for path in &passbolt_paths {
-        if std::process::Command::new(path)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            passbolt_installed = true;
-            break;
-        }
-    }
-    if !passbolt_installed
-        && let Ok(output) = std::process::Command::new("which").arg("passbolt").output()
-        && output.status.success()
-    {
-        passbolt_installed = true;
-    }
-    let passbolt_version = if passbolt_installed {
-        get_cli_version("passbolt", &["--version"])
-    } else {
-        None
+    let path_or_default = |info: &rustconn_core::secret::PasswordManagerInfo, fallback: &str| {
+        info.path
+            .as_ref()
+            .map_or_else(|| fallback.to_string(), |p| p.to_string_lossy().to_string())
     };
-    let passbolt_status = if passbolt_installed {
-        Some(check_passbolt_status_sync())
-    } else {
-        None
-    };
+    let bitwarden_cmd = path_or_default(&bitwarden, "bw");
+    let onepassword_cmd = path_or_default(&onepassword, "op");
+
+    // Status checks reuse the existing i18n-aware sync helpers. Core
+    // surfaces a status string but not the user's locale-appropriate
+    // text or the CSS class — that mapping lives at the GUI layer.
+    let bitwarden_status = bitwarden
+        .installed
+        .then(|| check_bitwarden_status_sync(&bitwarden_cmd));
+    let onepassword_status = onepassword
+        .installed
+        .then(|| check_onepassword_status_sync(&onepassword_cmd));
+    let passbolt_status = passbolt.installed.then(check_passbolt_status_sync);
+
     let passbolt_server_url = read_passbolt_server_url_sync();
 
-    // Pass
-    let pass_version = if let Ok(output) = std::process::Command::new("pass")
-        .arg("--version")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        if output.status.success() {
-            let version_str = String::from_utf8_lossy(&output.stdout);
-            // Extract version number from output like "v1.7.4"
-            // Find the line containing 'v' followed by digits
-            version_str
-                .lines()
-                .find(|line| line.contains('v') && line.chars().any(|c| c.is_ascii_digit()))
-                .and_then(|line| {
-                    // Extract just the version part: find 'v' and capture digits/dots after it
-                    line.split_whitespace()
-                        .find(|word| {
-                            word.starts_with('v')
-                                && word[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
-                        })
-                        .map(|v| v.trim_start_matches('v').to_string())
-                })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let pass_status = if pass_version.is_some() {
-        // Check if password store is initialized
+    // Pass status is computed locally — the i18n'd success message
+    // embeds the resolved store path, which core does not surface.
+    let pass_status = if pass_info.installed {
         let store_dir = std::env::var("PASSWORD_STORE_DIR").ok().or_else(|| {
             dirs::home_dir().map(|h| h.join(".password-store").to_string_lossy().to_string())
         });
-
         if let Some(dir) = store_dir {
             let store_path = std::path::PathBuf::from(&dir);
             if store_path.exists() && store_path.join(".gpg-id").exists() {
@@ -229,7 +162,6 @@ fn detect_secret_backends() -> SecretCliDetection {
         None
     };
 
-    // Check secret-tool availability (for system keyring operations)
     let secret_tool_available = std::process::Command::new("which")
         .arg("secret-tool")
         .stdout(std::process::Stdio::null())
@@ -238,20 +170,20 @@ fn detect_secret_backends() -> SecretCliDetection {
         .is_ok_and(|s| s.success());
 
     SecretCliDetection {
-        keepassxc_version,
-        bitwarden_installed,
+        keepassxc_version: extract_version(keepassxc.version),
+        bitwarden_installed: bitwarden.installed,
         bitwarden_cmd,
-        bitwarden_version,
+        bitwarden_version: extract_version(bitwarden.version),
         bitwarden_status,
-        onepassword_installed,
+        onepassword_installed: onepassword.installed,
         onepassword_cmd,
-        onepassword_version,
+        onepassword_version: extract_version(onepassword.version),
         onepassword_status,
-        passbolt_installed,
-        passbolt_version,
+        passbolt_installed: passbolt.installed,
+        passbolt_version: extract_version(passbolt.version),
         passbolt_status,
         passbolt_server_url,
-        pass_version,
+        pass_version: extract_version(pass_info.version),
         pass_status,
         secret_tool_available,
     }
@@ -1706,27 +1638,6 @@ pub fn create_secrets_page() -> SecretsPageWidgets {
         pass_store_dir_browse_button,
         pass_status_label,
     }
-}
-
-/// Gets CLI version from command output
-fn get_cli_version(command: &str, args: &[&str]) -> Option<String> {
-    std::process::Command::new(command)
-        .args(args)
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| {
-            let output = String::from_utf8_lossy(&o.stdout);
-            parse_version(&output)
-        })
-}
-
-/// Parses version from output string
-fn parse_version(output: &str) -> Option<String> {
-    rustconn_core::secret::VERSION_REGEX
-        .captures(output)
-        .and_then(|c| c.get(1))
-        .map(|m| m.as_str().to_string())
 }
 
 /// Checks Bitwarden vault status synchronously
